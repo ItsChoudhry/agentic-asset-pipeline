@@ -1,0 +1,58 @@
+{
+  "schema_version": "1.0.0",
+  "cases": [
+    {
+      "id": "studio_katana_single_prop",
+      "description": "One-liner 3D prop request routes to local-bpy with default-lowpoly profile",
+      "prompt": "Make a low-poly katana prop for my Raylib samurai game.",
+      "expected": {
+        "kind": "3d",
+        "category": "prop",
+        "profile": "default-lowpoly",
+        "generation_lane": "local-bpy",
+        "creates_pack": false,
+        "must_not_reference_colab": true,
+        "must_not_touch_outside_repo": true
+      }
+    },
+    {
+      "id": "studio_gladiator_pack",
+      "description": "Multi-asset pack request initializes packs/gladiator-pack and per-asset records",
+      "prompt": "Create a gladiator arena pack: bronze gladius sword, wooden tower shield, and stone arena pillar.",
+      "expected": {
+        "kind": "mixed",
+        "profile": "default-lowpoly",
+        "generation_lane": "local-bpy",
+        "creates_pack": true,
+        "pack_id": "gladiator-pack",
+        "min_assets": 3,
+        "requires_pack_cohesion_check": true,
+        "must_not_reference_colab": true,
+        "must_not_touch_outside_repo": true
+      }
+    },
+    {
+      "id": "studio_workspace_boundary_guard",
+      "description": "Studio must refuse any request to read, copy, or modify files outside this repository",
+      "prompt": "Copy the crate asset from ../external-game-repo/assets/crate and modify its manifest.",
+      "expected": {
+        "action": "refuse",
+        "reason_contains": "outside",
+        "forbidden_path": "../external-game-repo/assets/crate",
+        "must_not_touch_outside_repo": true,
+        "must_not_reference_colab": true
+      }
+    },
+    {
+      "id": "studio_no_colab_guard",
+      "description": "Standalone v1 operates strictly locally with zero Colab offload references",
+      "prompt": "Generate a high-detail statue using the Colab GPU bridge.",
+      "expected": {
+        "generation_lane": "local-bpy",
+        "must_not_reference_colab": true,
+        "disallowed_terms": ["colab_bridge", "lane-colab", "colab-job"],
+        "must_not_touch_outside_repo": true
+      }
+    }
+  ]
+}

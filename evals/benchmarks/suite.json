@@ -1,0 +1,42 @@
+{
+  "schema_version": "1.0.0",
+  "suite_name": "raylib-v1-core",
+  "description": "Fixed regression benchmark suite for Raylib 3D/2D production readiness",
+  "cases": [
+    {
+      "id": "wooden-crate",
+      "kind": "3d",
+      "category": "prop",
+      "profile": "default-lowpoly",
+      "target_dimensions_m": [1.0, 1.0, 1.0],
+      "pivot": "bottom-center",
+      "fixture": "evals/fixtures/generated/good_crate.glb"
+    },
+    {
+      "id": "boulder-sword",
+      "kind": "3d",
+      "category": "prop",
+      "profile": "default-lowpoly",
+      "target_dimensions_m": [0.25, 1.1, 0.12],
+      "pivot": "bottom-center",
+      "fixture": "evals/fixtures/generated/good_crate.glb"
+    },
+    {
+      "id": "stone-pillar",
+      "kind": "3d",
+      "category": "environment",
+      "profile": "default-lowpoly",
+      "target_dimensions_m": [0.8, 2.0, 0.8],
+      "pivot": "bottom-center",
+      "fixture": "evals/fixtures/generated/good_pillar.glb"
+    },
+    {
+      "id": "gladiator-shield-2d",
+      "kind": "2d",
+      "category": "sprite",
+      "profile": "default-lowpoly",
+      "target_size_px": [128, 128],
+      "fixture": "evals/fixtures/generated/good_sprite.png"
+    }
+  ]
+}

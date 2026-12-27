@@ -1,0 +1,377 @@
+#!/usr/bin/env python3
+"""Render 8-view 3D turntable + matcap + wireframe and composite labeled contact_sheet.png."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from typing import Any
+
+
+def _run_composite_mode(argv: list[str]) -> int:
+    """Pillow-only compositing entrypoint invoked via <repo_root>/.venv/bin/python."""
+    from PIL import Image, ImageDraw, ImageFont
+
+    parser = argparse.ArgumentParser(description="Composite turntable tiles via Pillow.")
+    parser.add_argument("--_composite", action="store_true")
+    parser.add_argument("--tiles-json", type=Path, required=True)
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--tile-size", type=int, default=256)
+    parser.add_argument("--concept", type=Path, default=None)
+    parser.add_argument("--stats-json", type=str, default="{}")
+    args = parser.parse_args(argv)
+
+    tiles: list[dict[str, str]] = json.loads(args.tiles_json.read_text(encoding="utf-8"))
+    stats: dict[str, Any] = json.loads(args.stats_json)
+
+    tile_sz = args.tile_size
+    pad = 8
+    label_h = 22
+    header_h = 34
+    cols = 3
+    rows = 3
+
+    cell_w = tile_sz
+    cell_h = tile_sz + label_h
+    sheet_w = pad + cols * (cell_w + pad)
+    sheet_h = header_h + pad + rows * (cell_h + pad)
+
+    canvas = Image.new("RGB", (sheet_w, sheet_h), (24, 26, 30))
+    draw = ImageDraw.Draw(canvas)
+    font = ImageFont.load_default()
+
+    title = (
+        f"3D Contact Sheet | {stats.get('name', 'asset')} | "
+        f"tris={stats.get('triangles', '?')} verts={stats.get('vertices', '?')} "
+        f"size(m)={stats.get('size_yup', '?')}"
+    )
+    draw.text((pad, 10), title, fill=(235, 240, 245), font=font)
+
+    for idx, item in enumerate(tiles[: cols * rows]):
+        r = idx // cols
+        c = idx % cols
+        x0 = pad + c * (cell_w + pad)
+        y0 = header_h + pad + r * (cell_h + pad)
+
+        tile_path = Path(item["path"])
+        if tile_path.is_file():
+            with Image.open(tile_path) as im:
+                im_rgb = im.convert("RGB").resize((tile_sz, tile_sz), Image.Resampling.LANCZOS)
+                canvas.paste(im_rgb, (x0, y0))
+        draw.rectangle([x0, y0 + tile_sz, x0 + cell_w - 1, y0 + cell_h - 1], fill=(38, 42, 48))
+        draw.text((x0 + 6, y0 + tile_sz + 5), item["label"], fill=(225, 230, 235), font=font)
+
+    # 9th cell: concept image or stats card
+    if len(tiles) < 9:
+        idx = 8
+        r = idx // cols
+        c = idx % cols
+        x0 = pad + c * (cell_w + pad)
+        y0 = header_h + pad + r * (cell_h + pad)
+        if args.concept is not None and args.concept.is_file():
+            with Image.open(args.concept) as cim:
+                cim_rgb = cim.convert("RGB")
+                cim_rgb.thumbnail((tile_sz, tile_sz), Image.Resampling.LANCZOS)
+                bg = Image.new("RGB", (tile_sz, tile_sz), (32, 34, 38))
+                ox = (tile_sz - cim_rgb.width) // 2
+                oy = (tile_sz - cim_rgb.height) // 2
+                bg.paste(cim_rgb, (ox, oy))
+                canvas.paste(bg, (x0, y0))
+            lbl = "Concept Reference"
+        else:
+            draw.rectangle([x0, y0, x0 + tile_sz - 1, y0 + tile_sz - 1], fill=(32, 35, 41))
+            lines = [
+                "Asset Summary",
+                f"Meshes: {stats.get('meshes', 0)}",
+                f"Triangles: {stats.get('triangles', 0)}",
+                f"Vertices: {stats.get('vertices', 0)}",
+                f"Materials: {stats.get('materials', 0)}",
+                f"Size Y-up (m):",
+                f"  {stats.get('size_yup', [])}",
+                f"Grid: 1.0m floor square",
+            ]
+            for li, ln in enumerate(lines):
+                draw.text((x0 + 12, y0 + 16 + li * 20), ln, fill=(210, 218, 226), font=font)
+            lbl = "Stats / 1m Scale"
+        draw.rectangle([x0, y0 + tile_sz, x0 + cell_w - 1, y0 + cell_h - 1], fill=(38, 42, 48))
+        draw.text((x0 + 6, y0 + tile_sz + 5), lbl, fill=(225, 230, 235), font=font)
+
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    canvas.save(args.out, format="PNG")
+    return 0
+
+
+def _blender_main() -> int:
+    import bmesh
+    import bpy
+    from mathutils import Vector
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import kit  # noqa: E402
+
+    parser = argparse.ArgumentParser(
+        description="Render 6 turntable views + matcap + wireframe and composite contact_sheet.png."
+    )
+    parser.add_argument("--input", type=Path, required=True, help="Input .glb path")
+    parser.add_argument("--out", type=Path, required=True, help="Output contact_sheet.png path")
+    parser.add_argument(
+        "--preview-out",
+        type=Path,
+        default=None,
+        help="Optional path to copy the 3/4 hero render as preview.png",
+    )
+    parser.add_argument(
+        "--tile-size",
+        type=int,
+        default=256,
+        help="Square render resolution per view tile (default: 256)",
+    )
+    parser.add_argument(
+        "--concept",
+        type=Path,
+        default=None,
+        help="Optional 01_brief/concept.png to include in the contact sheet",
+    )
+    args = parser.parse_args(kit.parse_blender_argv())
+
+    if not args.input.is_file():
+        print(f"fail: missing input GLB {args.input}", file=sys.stderr)
+        return 1
+
+    kit.clear_scene()
+    try:
+        kit.import_glb(args.input)
+    except Exception as exc:
+        print(f"fail: could not import GLB ({exc})", file=sys.stderr)
+        return 1
+
+    meshes = kit.get_mesh_objects()
+    if not meshes:
+        print("fail: no mesh objects in input GLB", file=sys.stderr)
+        return 1
+
+    # Sync Principled BSDF Base Color -> material.diffuse_color so Workbench shows untextured colors
+    for obj in meshes:
+        if obj.data is None:
+            continue
+        for mat in obj.data.materials:
+            if mat is None or not mat.use_nodes or mat.node_tree is None:
+                continue
+            for node in mat.node_tree.nodes:
+                if node.type == "BSDF_PRINCIPLED" and "Base Color" in node.inputs:
+                    col = node.inputs["Base Color"].default_value
+                    mat.diffuse_color = (col[0], col[1], col[2], col[3])
+                    break
+
+    mn_bl, mx_bl, sz_bl = kit.get_world_bounds_blender(meshes)
+    center = (mn_bl + mx_bl) * 0.5
+    radius = max(sz_bl.length * 0.5, 0.25)
+
+    mn_y, mx_y, sz_y = kit.get_world_bounds_yup(meshes)
+    total_tris = sum(
+        max(0, len(p.vertices) - 2)
+        for o in meshes
+        if o.data is not None
+        for p in o.data.polygons
+    )
+    total_verts = sum(len(o.data.vertices) for o in meshes if o.data is not None)
+    unique_mats = {
+        m for o in meshes if o.data is not None for m in o.data.materials if m is not None
+    }
+
+    # Build a subtle 1-meter floor scale grid at Z = -0.002
+    grid_mesh = bpy.data.meshes.new("ScaleGridMesh")
+    bm = bmesh.new()
+    extent = max(1.5, math.ceil(max(abs(mn_bl.x), abs(mx_bl.x), abs(mn_bl.y), abs(mx_bl.y)) + 0.5))
+    extent_i = int(extent)
+    step = 0.5
+    half_w = 0.006
+    z_pos = -0.002
+
+    def _add_strip(x0: float, y0: float, x1: float, y1: float, mat_idx: int) -> None:
+        v1 = bm.verts.new((x0, y0, z_pos))
+        v2 = bm.verts.new((x1, y0, z_pos))
+        v3 = bm.verts.new((x1, y1, z_pos))
+        v4 = bm.verts.new((x0, y1, z_pos))
+        f = bm.faces.new((v1, v2, v3, v4))
+        f.material_index = mat_idx
+
+    coord = -float(extent_i)
+    while coord <= float(extent_i) + 1e-5:
+        is_major = abs(coord - round(coord)) < 1e-4
+        w = half_w * (1.6 if is_major else 0.8)
+        m_idx = 1 if abs(abs(coord) - 0.5) < 1e-4 else 0
+        _add_strip(-extent_i, coord - w, extent_i, coord + w, m_idx)
+        _add_strip(coord - w, -extent_i, coord + w, extent_i, m_idx)
+        coord += step
+
+    bm.to_mesh(grid_mesh)
+    bm.free()
+
+    grid_mat_minor = bpy.data.materials.new("GridMinor")
+    grid_mat_minor.diffuse_color = (0.32, 0.34, 0.38, 1.0)
+    grid_mat_major = bpy.data.materials.new("GridMajor1m")
+    grid_mat_major.diffuse_color = (0.28, 0.52, 0.78, 1.0)
+    grid_mesh.materials.append(grid_mat_minor)
+    grid_mesh.materials.append(grid_mat_major)
+
+    grid_obj = bpy.data.objects.new("ScaleGrid", grid_mesh)
+    bpy.context.scene.collection.objects.link(grid_obj)
+
+    # Target empty & camera
+    target_empty = bpy.data.objects.new("TurntableTarget", None)
+    target_empty.location = center
+    bpy.context.scene.collection.objects.link(target_empty)
+
+    cam_data = bpy.data.cameras.new("TurntableCam")
+    cam_data.lens = 50.0
+    cam_data.sensor_width = 36.0
+    cam_data.clip_start = 0.01
+    cam_data.clip_end = 1000.0
+    cam_obj = bpy.data.objects.new("TurntableCam", cam_data)
+    bpy.context.scene.collection.objects.link(cam_obj)
+
+    track = cam_obj.constraints.new(type="TRACK_TO")
+    track.target = target_empty
+    track.track_axis = "TRACK_NEGATIVE_Z"
+    track.up_axis = "UP_Y"
+
+    scene = bpy.context.scene
+    scene.camera = cam_obj
+    scene.render.engine = "BLENDER_WORKBENCH"
+    scene.render.resolution_x = args.tile_size
+    scene.render.resolution_y = args.tile_size
+    scene.render.resolution_percentage = 100
+    scene.render.image_settings.file_format = "PNG"
+
+    shading = scene.display.shading
+    shading.light = "STUDIO"
+    shading.color_type = "TEXTURE"
+    shading.background_type = "VIEWPORT"
+    shading.background_color = (0.16, 0.17, 0.20)
+    shading.show_cavity = True
+
+    dist = radius * 3.1 + 0.35
+    views = [
+        ("front", "Front (+Z)", Vector((0.0, -1.0, 0.08)).normalized()),
+        ("back", "Back (-Z)", Vector((0.0, 1.0, 0.08)).normalized()),
+        ("left", "Left (-X)", Vector((-1.0, 0.0, 0.08)).normalized()),
+        ("right", "Right (+X)", Vector((1.0, 0.0, 0.08)).normalized()),
+        ("top", "Top (+Y)", Vector((0.0, -0.02, 1.0)).normalized()),
+        ("hero", "3/4 Hero", Vector((0.75, -0.85, 0.55)).normalized()),
+    ]
+
+    with tempfile.TemporaryDirectory(prefix="af_turntable_") as tmp_str:
+        tmp_dir = Path(tmp_str)
+        tiles_manifest: list[dict[str, str]] = []
+
+        # Render 6 textured views
+        for key, label, direction in views:
+            cam_obj.location = center + direction * dist
+            out_png = tmp_dir / f"{key}.png"
+            scene.render.filepath = str(out_png)
+            bpy.ops.render.render(write_still=True)
+            tiles_manifest.append({"label": label, "path": str(out_png)})
+            if key == "hero" and args.preview_out is not None:
+                args.preview_out.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(out_png, args.preview_out)
+
+        # Render clay/matcap normal view at 3/4 hero angle
+        hero_dir = Vector((0.75, -0.85, 0.55)).normalized()
+        cam_obj.location = center + hero_dir * dist
+        shading.light = "MATCAP"
+        shading.studio_light = "check_normal+y.exr"
+        shading.color_type = "SINGLE"
+        shading.single_color = (0.85, 0.85, 0.85)
+        matcap_png = tmp_dir / "matcap.png"
+        scene.render.filepath = str(matcap_png)
+        bpy.ops.render.render(write_still=True)
+        tiles_manifest.append({"label": "Matcap Normal", "path": str(matcap_png)})
+
+        # Render wireframe view at 3/4 hero angle using duplicate meshes with Wireframe modifier
+        shading.light = "FLAT"
+        shading.color_type = "MATERIAL"
+        wire_base_mat = bpy.data.materials.new("WireBase")
+        wire_base_mat.diffuse_color = (0.82, 0.84, 0.86, 1.0)
+        wire_edge_mat = bpy.data.materials.new("WireEdge")
+        wire_edge_mat.diffuse_color = (0.06, 0.08, 0.12, 1.0)
+
+        wire_objs: list[bpy.types.Object] = []
+        for obj in meshes:
+            wobj = obj.copy()
+            wobj.data = obj.data.copy()
+            wobj.hide_render = False
+            obj.hide_render = True
+            wobj.data.materials.clear()
+            wobj.data.materials.append(wire_base_mat)
+            wobj.data.materials.append(wire_edge_mat)
+            mod = wobj.modifiers.new(name="Wireframe", type="WIREFRAME")
+            mod.thickness = max(0.002, radius * 0.012)
+            mod.use_replace = False
+            mod.material_offset = 1
+            bpy.context.scene.collection.objects.link(wobj)
+            wire_objs.append(wobj)
+
+        wire_png = tmp_dir / "wireframe.png"
+        scene.render.filepath = str(wire_png)
+        bpy.ops.render.render(write_still=True)
+        tiles_manifest.append({"label": "Wireframe", "path": str(wire_png)})
+
+        for wobj in wire_objs:
+            bpy.data.objects.remove(wobj, do_unlink=True)
+        for obj in meshes:
+            obj.hide_render = False
+
+        tiles_json = tmp_dir / "tiles.json"
+        tiles_json.write_text(json.dumps(tiles_manifest), encoding="utf-8")
+
+        stats_payload = {
+            "name": args.input.stem,
+            "meshes": len(meshes),
+            "triangles": total_tris,
+            "vertices": total_verts,
+            "materials": len(unique_mats),
+            "size_yup": sz_y,
+        }
+
+        repo_root = kit.find_repo_root()
+        venv_py = repo_root / ".venv" / "bin" / "python"
+        py_exec = str(venv_py) if venv_py.is_file() else sys.executable
+        cmd = [
+            py_exec,
+            str(Path(__file__).resolve()),
+            "--_composite",
+            "--tiles-json",
+            str(tiles_json),
+            "--out",
+            str(args.out),
+            "--tile-size",
+            str(args.tile_size),
+            "--stats-json",
+            json.dumps(stats_payload),
+        ]
+        if args.concept is not None and args.concept.is_file():
+            cmd.extend(["--concept", str(args.concept)])
+
+        proc = subprocess.run(cmd, capture_output=True, text=True)
+        if proc.returncode != 0:
+            print(
+                f"fail: Pillow compositing failed (rc={proc.returncode}): {proc.stderr}",
+                file=sys.stderr,
+            )
+            return 1
+
+    print(f"pass: rendered contact sheet -> {args.out}")
+    return 0
+
+
+if __name__ == "__main__":
+    if "--_composite" in sys.argv:
+        sys.exit(_run_composite_mode(sys.argv[1:]))
+    sys.exit(_blender_main())

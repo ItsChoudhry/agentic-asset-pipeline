@@ -1,0 +1,18 @@
+[project]
+name = "asset-factory"
+version = "0.1.0"
+description = "Standalone local ICM asset factory for C++ and Raylib games"
+requires-python = ">=3.12"
+dependencies = [
+    "pillow>=10.0",
+    "jsonschema>=4.20",
+    "numpy>=1.26",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

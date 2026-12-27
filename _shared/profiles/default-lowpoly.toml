@@ -1,0 +1,77 @@
+[profile]
+name = "default-lowpoly"
+description = "Stylized low-poly PBR profile tuned for C++ and Raylib 3D/2D games"
+
+[coordinate_system]
+up_axis = "+Y"
+forward_axis = "+Z"
+units = "meters"
+default_pivot = "bottom-center"
+
+[budgets_3d.prop]
+max_triangles = 1500
+max_materials = 2
+max_texture_size = 512
+require_power_of_two_textures = true
+dimension_tolerance_pct = 5.0
+
+[budgets_3d.character]
+max_triangles = 5000
+max_materials = 3
+max_texture_size = 1024
+require_power_of_two_textures = true
+dimension_tolerance_pct = 5.0
+
+[budgets_3d.environment]
+max_triangles = 3000
+max_materials = 3
+max_texture_size = 1024
+require_power_of_two_textures = true
+dimension_tolerance_pct = 5.0
+
+[raylib_gltf]
+format = "glb"
+max_vertices_per_primitive = 65535
+disallow_extensions = [
+  "KHR_draco_mesh_compression",
+  "EXT_meshopt_compression",
+  "KHR_mesh_quantization",
+  "KHR_texture_transform",
+  "KHR_texture_basisu",
+  "KHR_materials_pbrSpecularGlossiness",
+]
+disallow_morph_targets = true
+require_applied_transforms = true
+require_embedded_textures = true
+allow_non_manifold = false
+max_degenerate_face_ratio = 0.005
+
+[budgets_2d.sprite]
+max_width = 512
+max_height = 512
+require_power_of_two = false
+require_alpha_channel = true
+max_alpha_fringe_ratio = 0.02
+min_content_coverage = 0.05
+
+[budgets_2d.tile]
+max_width = 256
+max_height = 256
+require_power_of_two = true
+require_alpha_channel = false
+max_alpha_fringe_ratio = 0.02
+min_content_coverage = 0.05
+
+[budgets_2d.ui]
+max_width = 1024
+max_height = 1024
+require_power_of_two = false
+require_alpha_channel = true
+max_alpha_fringe_ratio = 0.02
+min_content_coverage = 0.05
+
+[eval_thresholds]
+deterministic_must_pass_all = true
+visual_binary_checks_must_pass_all = true
+require_fresh_judge_context = true
+max_iterations = 3

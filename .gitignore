@@ -1,0 +1,29 @@
+.venv/
+__pycache__/
+.pytest_cache/
+*.pyc
+
+# User reference inputs (keep directory READMEs)
+inputs/*
+!inputs/README.md
+references/*
+!references/README.md
+
+# Local generated asset & pack workdirs + generated indexes (keep READMEs)
+assets/*
+!assets/README.md
+packs/*
+!packs/README.md
+
+# Exported deliverables (keep README)
+exports/*
+!exports/README.md
+
+# Local eval fixtures, benchmark runs & override logs
+evals/fixtures/generated/
+evals/calibration_log.jsonl
+evals/benchmarks/results/*
+!evals/benchmarks/results/.gitkeep
+
+*.tmp
+viz.html

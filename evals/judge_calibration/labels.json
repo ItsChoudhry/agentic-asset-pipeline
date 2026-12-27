@@ -1,0 +1,74 @@
+{
+  "schema_version": "1.0.0",
+  "rubric_version": "1.0.0",
+  "cases": [
+    {
+      "id": "cal_3d_good_crate",
+      "kind": "3d",
+      "category": "prop",
+      "profile": "default-lowpoly",
+      "contact_sheet": "evals/fixtures/generated/calibration/cal_3d_good_crate.png",
+      "expected_verdict": "pass",
+      "expected_route_on_fail": "none",
+      "criteria": {
+        "SILHOUETTE_MATCH": "pass",
+        "PROPORTIONS_AND_SCALE": "pass",
+        "STYLE_AND_INSPO_MATCH": "pass",
+        "MATERIAL_READABILITY": "pass",
+        "ZERO_VISUAL_DEFECTS": "pass"
+      },
+      "notes": "Clean stylized low-poly crate resting on the 1-meter floor grid with crisp wireframe and consistent shading."
+    },
+    {
+      "id": "cal_3d_bad_broken_normals",
+      "kind": "3d",
+      "category": "prop",
+      "profile": "default-lowpoly",
+      "contact_sheet": "evals/fixtures/generated/calibration/cal_3d_bad_broken_normals.png",
+      "expected_verdict": "fail",
+      "expected_route_on_fail": "02_generate",
+      "criteria": {
+        "SILHOUETTE_MATCH": "fail",
+        "PROPORTIONS_AND_SCALE": "fail",
+        "STYLE_AND_INSPO_MATCH": "fail",
+        "MATERIAL_READABILITY": "fail",
+        "ZERO_VISUAL_DEFECTS": "fail"
+      },
+      "notes": "Floating disconnected geometry, dark inside-out faces, and broken silhouette."
+    },
+    {
+      "id": "cal_2d_good_shield",
+      "kind": "2d",
+      "category": "sprite",
+      "profile": "default-lowpoly",
+      "contact_sheet": "evals/fixtures/generated/calibration/cal_2d_good_shield.png",
+      "expected_verdict": "pass",
+      "expected_route_on_fail": "none",
+      "criteria": {
+        "SILHOUETTE_MATCH": "pass",
+        "PROPORTIONS_AND_SCALE": "pass",
+        "STYLE_AND_INSPO_MATCH": "pass",
+        "MATERIAL_READABILITY": "pass",
+        "ZERO_VISUAL_DEFECTS": "pass"
+      },
+      "notes": "Crisp shield emblem readable on checkerboard, dark, light, and mid-gray swatches with zero alpha halo."
+    },
+    {
+      "id": "cal_2d_bad_alpha_fringe",
+      "kind": "2d",
+      "category": "sprite",
+      "profile": "default-lowpoly",
+      "contact_sheet": "evals/fixtures/generated/calibration/cal_2d_bad_alpha_fringe.png",
+      "expected_verdict": "fail",
+      "expected_route_on_fail": "03_process",
+      "criteria": {
+        "SILHOUETTE_MATCH": "fail",
+        "PROPORTIONS_AND_SCALE": "fail",
+        "STYLE_AND_INSPO_MATCH": "fail",
+        "MATERIAL_READABILITY": "fail",
+        "ZERO_VISUAL_DEFECTS": "fail"
+      },
+      "notes": "Visible white alpha fringe halo on dark/mid-gray swatches and bottom edge clipped at canvas boundary."
+    }
+  ]
+}

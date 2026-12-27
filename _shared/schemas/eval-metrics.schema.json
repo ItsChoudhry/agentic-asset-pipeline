@@ -1,0 +1,158 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://asset-factory.local/schemas/eval-metrics.schema.json",
+  "title": "EvalMetrics",
+  "description": "Deterministic validation metrics schema for 3D, 2D, and standalone GLTF checks",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "asset_id",
+    "kind",
+    "category",
+    "profile",
+    "target_file",
+    "passed",
+    "checks",
+    "stats"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "1.0.0"
+    },
+    "asset_id": {
+      "type": "string"
+    },
+    "kind": {
+      "type": "string",
+      "enum": ["3d", "2d", "gltf"]
+    },
+    "category": {
+      "type": "string"
+    },
+    "profile": {
+      "type": "string"
+    },
+    "target_file": {
+      "type": "string"
+    },
+    "passed": {
+      "type": "boolean"
+    },
+    "checks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["rule_id", "passed", "message", "actual", "limit"],
+        "properties": {
+          "rule_id": { "type": "string", "minLength": 1 },
+          "passed": { "type": "boolean" },
+          "message": { "type": "string" },
+          "actual": {},
+          "limit": {}
+        }
+      }
+    },
+    "stats": {
+      "type": "object",
+      "required": ["file_bytes"],
+      "properties": {
+        "file_bytes": { "type": "integer", "minimum": 0 },
+        "triangles": { "type": "integer", "minimum": 0 },
+        "vertices": { "type": "integer", "minimum": 0 },
+        "meshes": { "type": "integer", "minimum": 0 },
+        "primitives": { "type": "integer", "minimum": 0 },
+        "materials": { "type": "integer", "minimum": 0 },
+        "images": { "type": "integer", "minimum": 0 },
+        "max_texture_px": { "type": "integer", "minimum": 0 },
+        "max_vertices_per_primitive": { "type": "integer", "minimum": 0 },
+        "bounds": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["min", "max", "size"],
+          "properties": {
+            "min": { "$ref": "#/$defs/vec3" },
+            "max": { "$ref": "#/$defs/vec3" },
+            "size": { "$ref": "#/$defs/vec3" }
+          }
+        },
+        "width": { "type": "integer", "minimum": 0 },
+        "height": { "type": "integer", "minimum": 0 },
+        "channels": { "type": "integer", "minimum": 0 },
+        "has_alpha": { "type": "boolean" }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": { "kind": { "const": "3d" } },
+        "required": ["kind"]
+      },
+      "then": {
+        "properties": {
+          "stats": {
+            "required": [
+              "triangles",
+              "vertices",
+              "meshes",
+              "materials",
+              "max_texture_px",
+              "file_bytes",
+              "bounds"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "kind": { "const": "2d" } },
+        "required": ["kind"]
+      },
+      "then": {
+        "properties": {
+          "stats": {
+            "required": [
+              "width",
+              "height",
+              "channels",
+              "has_alpha",
+              "file_bytes"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "kind": { "const": "gltf" } },
+        "required": ["kind"]
+      },
+      "then": {
+        "properties": {
+          "stats": {
+            "required": [
+              "meshes",
+              "primitives",
+              "materials",
+              "images",
+              "max_vertices_per_primitive",
+              "file_bytes"
+            ]
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "vec3": {
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 3,
+      "items": { "type": "number" }
+    }
+  }
+}

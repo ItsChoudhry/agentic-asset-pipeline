@@ -1,0 +1,190 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://asset-factory.local/schemas/asset-manifest.schema.json",
+  "title": "AssetManifest",
+  "description": "Unified Raylib v1.0.0 export manifest for 3D and 2D assets",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "id",
+    "kind",
+    "category",
+    "profile",
+    "version",
+    "file",
+    "sha256",
+    "preview",
+    "coordinate_system",
+    "bounds",
+    "stats",
+    "eval",
+    "tags",
+    "extensions"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "1.0.0"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]*$"
+    },
+    "kind": {
+      "type": "string",
+      "enum": ["3d", "2d"]
+    },
+    "category": {
+      "type": "string",
+      "enum": ["prop", "character", "environment", "sprite", "tile", "ui"]
+    },
+    "profile": {
+      "type": "string",
+      "minLength": 1
+    },
+    "version": {
+      "type": "string",
+      "default": "0.1.0",
+      "pattern": "^\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)?(?:\\+[0-9A-Za-z.-]+)?$"
+    },
+    "file": {
+      "type": "string",
+      "minLength": 1
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "preview": {
+      "type": "string",
+      "minLength": 1
+    },
+    "coordinate_system": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["up", "forward", "units", "pivot"],
+      "properties": {
+        "up": { "type": "string", "const": "+Y" },
+        "forward": { "type": "string", "const": "+Z" },
+        "units": { "type": "string", "const": "meters" },
+        "pivot": {
+          "type": "string",
+          "enum": ["bottom-center", "center", "custom"]
+        }
+      }
+    },
+    "bounds": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["min", "max", "size"],
+      "properties": {
+        "min": { "$ref": "#/$defs/vec3" },
+        "max": { "$ref": "#/$defs/vec3" },
+        "size": { "$ref": "#/$defs/vec3" }
+      }
+    },
+    "stats": {
+      "type": "object",
+      "required": ["file_bytes"],
+      "properties": {
+        "file_bytes": { "type": "integer", "minimum": 0 },
+        "triangles": { "type": "integer", "minimum": 0 },
+        "vertices": { "type": "integer", "minimum": 0 },
+        "meshes": { "type": "integer", "minimum": 0 },
+        "materials": { "type": "integer", "minimum": 0 },
+        "max_texture_px": { "type": "integer", "minimum": 0 },
+        "width": { "type": "integer", "minimum": 1 },
+        "height": { "type": "integer", "minimum": 1 },
+        "channels": { "type": "integer", "minimum": 1 },
+        "has_alpha": { "type": "boolean" }
+      }
+    },
+    "eval": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "deterministic_pass",
+        "visual_checks_passed",
+        "visual_checks_total",
+        "attempts",
+        "human_approved"
+      ],
+      "properties": {
+        "deterministic_pass": { "type": "boolean" },
+        "visual_checks_passed": { "type": "integer", "minimum": 0 },
+        "visual_checks_total": { "type": "integer", "minimum": 0 },
+        "attempts": { "type": "integer", "minimum": 0 },
+        "human_approved": { "type": "boolean" }
+      }
+    },
+    "tags": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "extensions": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["rig", "animations", "lods", "sockets"],
+      "properties": {
+        "rig": { "type": ["object", "null"] },
+        "animations": { "type": "array", "items": { "type": "object" } },
+        "lods": { "type": "array", "items": { "type": "object" } },
+        "sockets": { "type": "array", "items": { "type": "object" } }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": { "kind": { "const": "3d" } },
+        "required": ["kind"]
+      },
+      "then": {
+        "properties": {
+          "category": { "enum": ["prop", "character", "environment"] },
+          "coordinate_system": { "type": "object" },
+          "bounds": { "type": "object" },
+          "stats": {
+            "required": [
+              "triangles",
+              "vertices",
+              "meshes",
+              "materials",
+              "max_texture_px",
+              "file_bytes"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "kind": { "const": "2d" } },
+        "required": ["kind"]
+      },
+      "then": {
+        "properties": {
+          "category": { "enum": ["sprite", "tile", "ui"] },
+          "stats": {
+            "required": [
+              "width",
+              "height",
+              "channels",
+              "has_alpha",
+              "file_bytes"
+            ]
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "vec3": {
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 3,
+      "items": { "type": "number" }
+    }
+  }
+}

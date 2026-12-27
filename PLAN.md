@@ -6,9 +6,9 @@
 
 ## Quick Resume & Locked Decisions
 
-- **Status**: System design locked; implementation not yet started.
-- **Target Repo**: `/home/nazuko/projects/asset_factory` (standalone repo, strictly isolated from game code).
-- **Strict Boundary**: All files, docs, scripts, evals, and exports stay inside `/home/nazuko/projects/asset_factory`. **Never modify `~/projects/vault`.**
+- **Status**: Standalone local v1 built & verified (`48/48` tests passing, `0` broken links, all 11 contracts `< 8k` tokens). Colab GPU offload deferred to v2 enhancement. Open `AGENTS.md` to start using the studio!
+- **Target Repo**: `<repo-root>/asset_factory` (standalone repo, strictly isolated from game code).
+- **Strict Boundary**: All files, docs, scripts, evals, and exports stay inside this repository. **Never modify files outside this repository.**
 - **Locked Architecture Choices**:
   1. **Turnkey "Design Studio" Front-Door (`AGENTS.md` + `studio/CONTEXT.md`)**: Opening `asset_factory` with `agy` (or any agent) immediately turns it into an interactive game asset design team—zero manual CLI scaffolding required. You can start with anything from a 1-liner (*"give me a katana like Elden Ring's samurai starting class"*) to moodboards/existing assets or a whole environment/character pack. The agent co-designs with you (adaptive questioning + sensible defaults + `concept.png` mockups) and, once you say **"go / kick it off"**, fans out multi-agent Builders + Vision Reviewers to build and validate the assets.
   2. **ICM Style**: Hybrid **Studio Front-Door** (`studio/`) + **Umbrella Pipelines** (`pipelines/3d-model/`, `pipelines/2d-asset/`) + **Record Library** (`assets/<asset-id>/`) + optional **Packs** (`packs/<pack-id>/`) sharing a single **Factory** (`_shared/`). Folder structure *is* the orchestration.
@@ -46,7 +46,7 @@ flowchart LR
         S3["03_normalize / 03_process<br/>Axes, scale, pivot, UV/mesh, POT"]
         G3{{"SCRIPT GATE<br/>normalize ok"}}
         S4["04_eval (Tier 1 + Vision Reviewer)<br/>Hard Raylib Rules + 6-View Rubric<br/>(+ Cross-Pack Consistency)"]
-        G4{{"EVAL GATE<br/>100% hard + rubric >= 4.0"}}
+        G4{{"EVAL GATE<br/>100% hard + 100% binary visual checks"}}
     end
 
     subgraph Ship["05_export"]
@@ -187,14 +187,19 @@ asset_factory/
 ├── exports/                               # Game-ready versioned deliverables for C++ & Raylib games
 │   └── README.md                          # Consumption contract (symlink/copy/pack rules)
 │
-├── evals/                                 # SYSTEM-LEVEL EVALS & BENCHMARKS
-│   ├── CONTEXT.md                         # Eval philosophy, how to run fixtures & benchmarks
+├── evals/                                 # SYSTEM-LEVEL EVALS, CALIBRATION & BENCHMARKS
+│   ├── CONTEXT.md                         # Eval philosophy, binary judge calibration, capability vs regression
+│   ├── calibration_log.jsonl              # Logs human overrides at 05_export vs Vision Judge verdicts (flywheel)
 │   ├── fixtures/                          # Deterministic good & intentionally broken 3D/2D fixtures
 │   │   ├── build_fixtures.py              # Reproducibly generates all golden .glb & .png test cases
 │   │   └── expected_results.json          # Exact expected pass/fail rule IDs per fixture
+│   ├── judge_calibration/                 # Labeled good/bad contact sheets to verify VLM Judge TP/FP/TN/FN
+│   │   └── labels.json                    # Human gold-standard binary verdicts per calibration sheet
+│   ├── studio_cases/                      # Behavioral evals for the conversational studio/ front-door
+│   │   └── cases.json                     # 1-liner katana, multi-asset gladiator pack, vault-boundary guard
 │   └── benchmarks/
 │       ├── suite.json                     # Fixed prompts (wooden-crate, boulder-sword, stone-pillar, gladiator-shield-2d)
-│       └── results/.gitkeep               # Timestamped benchmark scorecards (JSONL)
+│       └── results/.gitkeep               # Timestamped scorecards: pass@1, pass@3, pass^3, mean iterations, override rate
 │
 └── tests/                                 # Automated pytest suite (validators, contracts, E2E)
     ├── test_icm_walk.py                   # Runs links.py, index.py, check_context_budget.py, template parity
@@ -244,11 +249,16 @@ dimension_tolerance_pct = 5.0
 
 [raylib_gltf]
 format = "glb"
+max_vertices_per_primitive = 65535   # Raylib truncates u32 indices to u16
 disallow_extensions = [
   "KHR_draco_mesh_compression",
   "EXT_meshopt_compression",
-  "KHR_mesh_quantization"
+  "KHR_mesh_quantization",
+  "KHR_texture_transform",
+  "KHR_texture_basisu",
+  "KHR_materials_pbrSpecularGlossiness"
 ]
+disallow_morph_targets = true
 require_applied_transforms = true
 require_embedded_textures = true
 allow_non_manifold = false
@@ -263,8 +273,8 @@ max_alpha_fringe_ratio = 0.02
 
 [eval_thresholds]
 deterministic_must_pass_all = true
-min_rubric_mean = 4.0
-min_rubric_axis = 3.0
+visual_binary_checks_must_pass_all = true   # Binary pass/fail criteria (no Likert 1-5 averaging)
+require_fresh_judge_context = true          # Vision reviewer never sees builder's transcript
 max_iterations = 3
 ```
 
@@ -302,7 +312,8 @@ max_iterations = 3
   },
   "eval": {
     "deterministic_pass": true,
-    "rubric_mean": 4.4,
+    "visual_checks_passed": 5,
+    "visual_checks_total": 5,
     "attempts": 2,
     "human_approved": true
   },
@@ -321,8 +332,10 @@ max_iterations = 3
 | Rule ID | Domain | What It Checks |
 |---|---|---|
 | `GLTF_VALID_BINARY` | 3D GLB | Valid glTF 2.0 binary header, JSON chunk parses cleanly |
-| `GLTF_RAYLIB_EXTENSIONS` | 3D GLB | Zero disallowed extensions (`KHR_draco_mesh_compression`, `EXT_meshopt_compression`, `KHR_mesh_quantization`) |
-| `GLTF_EMBEDDED_RESOURCES` | 3D GLB | No external `.bin`/image URIs left unembedded |
+| `GLTF_RAYLIB_EXTENSIONS` | 3D GLB | Zero disallowed extensions (`KHR_draco_mesh_compression`, `EXT_meshopt_compression`, `KHR_mesh_quantization`, `KHR_texture_transform`, `KHR_texture_basisu`, `KHR_materials_pbrSpecularGlossiness`) |
+| `GLTF_U16_VERTEX_LIMIT` | 3D GLB | Every mesh primitive has `<= 65,535` vertices (avoids Raylib `u32 -> u16` truncation corruption) |
+| `GLTF_NO_MORPH_TARGETS` | 3D GLB | No morph targets / blend shape `targets` or `weights` (ignored by Raylib) |
+| `GLTF_EMBEDDED_RESOURCES` | 3D GLB | No external `.bin`/image URIs left unembedded; images are PNG/JPEG (no KTX2) |
 | `MESH_NON_EMPTY` | 3D Mesh | >= 1 mesh object with > 0 faces & finite coordinates |
 | `MESH_POLY_BUDGET` | 3D Mesh | Post-triangulation faces <= `profile.budgets_3d.<category>.max_triangles` |
 | `MESH_TRANSFORMS_APPLIED` | 3D Mesh | All mesh nodes have scale `(1,1,1)` and rotation `(0,0,0)` (within `1e-4`) |
@@ -338,11 +351,11 @@ max_iterations = 3
 | `IMG_ALPHA_CLEAN` | 2D | Alpha channel present (when required) & edge fringe noise <= threshold |
 | `IMG_CONTENT_COVERAGE` | 2D | Non-empty subject with sane framing margin |
 
-### 4. Two-Tier Eval & Preview Loop
+### 4. Two-Tier Eval, Binary Critique-First Judge & Calibration Flywheel
 
-- **Stage `04_eval` Preview Renders** (`_tools/blender/render_turntable.py`): Headless Blender renders 6 views (`front`, `back`, `left`, `right`, `top`, `3/4 hero`) + 1 wireframe overlay + a 1-meter floor scale grid, composited into a labeled `04_eval/contact_sheet.png` alongside the primary inspo thumbnail and poly/dimension stats.
-- **Vision Rubric (`_shared/evals/3d-rubric.md`)**: Strong vision reviewer scores 1–5 across Silhouette Fidelity, Proportions & Scale Readability, Art Style & Inspo Alignment, Material/Color Quality, and Defect-Free Surface/Topology -> writes `04_eval/visual_eval.md` with structured YAML frontmatter (`mean_score`, `min_axis_score`, `route_on_fail: 02_generate | 03_normalize | none`).
-- **Gate & Ledger (`_tools/eval_gate.py`)**: Requires 100% Tier-1 deterministic pass AND `mean_score >= 4.0` (no axis `< 3.0`). Appends every attempt to `04_eval/history.jsonl` and routes failures cleanly back to `02_generate` or `03_normalize` (max 3 attempts before human escalation).
+- **Stage `04_eval` Preview Renders** (`_tools/blender/render_turntable.py`): Headless Blender renders 6 views (`front`, `back`, `left`, `right`, `top`, `3/4 hero`) + **1 clay/matcap normal hero view** (catches shading/normal/surface flaws) + **1 wireframe overlay** + a 1-meter floor scale grid, composited into a labeled `04_eval/contact_sheet.png` alongside `concept.png` / primary inspo and poly/dimension stats.
+- **Binary Critique-First Vision Judge (`_shared/evals/3d-rubric.md`)**: Runs in a **fresh context with zero access to the Builder's transcript** (prevents self-grading bias). Writes concrete observations *before* emitting binary `pass`/`fail` verdicts (no Likert 1–5 averaging) across 5 criteria (`SILHOUETTE_MATCH`, `PROPORTIONS_AND_SCALE`, `STYLE_AND_INSPO_MATCH`, `MATERIAL_READABILITY`, `ZERO_VISUAL_DEFECTS`, plus `PACK_COHESION` for packs) -> writes `04_eval/visual_eval.md` with `route_on_fail: 02_generate | 03_normalize | none`.
+- **Gate, Ledger & Calibration Flywheel (`_tools/eval_gate.py`)**: Requires 100% Tier-1 deterministic pass AND 100% binary visual pass. Appends every attempt to `04_eval/history.jsonl` (max 3 attempts before human escalation). Human rejections/overrides at `05_export` append to `evals/calibration_log.jsonl` to calibrate the judge over time, alongside `evals/judge_calibration/` gold sheets, `evals/studio_cases/` front-door behavioral tests, and multi-trial benchmark metrics (`pass@1`, `pass@3`, `pass^3`, override rate).
 
 ---
 
@@ -372,14 +385,14 @@ flowchart TD
 | **Worker A** | Lighter | `studio/**`, `pipelines/**`, `_templates/**`, `_tools/{new_asset,status,check_context_budget,eval_gate}.py`, `exports/README.md`, `assets/_index.md`, `packs/_index.md` | Conversational Design Studio playbook, all L2 stage contracts (3D + 2D), asset/pack templates, and pure-stdlib CLI tools |
 | **Worker B** | Lighter | `_tools/blender/**`, `_tools/{validate_gltf,export_asset}.py` | Reusable `kit.py` modeling helpers + headless Blender 5.3 inspect, normalize, validate, turntable render, GLB check, manifest export |
 | **Worker C** | Lighter | `_tools/{process_2d,validate_2d,colab_bridge}.py`, `cloud/**` | 2D processor/validator/contact-sheet + Colab GPU Image-to-3D notebook & pack/ingest CLI |
-| **Worker D** | Lighter | `evals/**`, `tests/**`, `_tools/run_benchmark.py` | Golden good/broken `.glb` & `.png` fixtures, benchmark suite, full pytest & E2E smoke tests |
-| **Reviewer (Phase 2)** | Strong | Read-only audit + fix routing | Cold ICM walk-test, full test run, visual inspection of rendered `contact_sheet.png`, Raylib GLB/manifest audit |
+| **Worker D** | Lighter | `evals/**`, `tests/**`, `_tools/run_benchmark.py` | Golden good/broken `.glb` & `.png` fixtures (from frozen Phase 0 schemas), judge calibration & studio behavioral evals, `pass@k`/`pass^k` benchmark runner, full pytest & E2E suite |
+| **Reviewer (Phase 2)** | Strong | Read-only audit + fix routing (fresh context) | Cold ICM walk-test, full test run, adversarial negative mutation check (verify failures really halt), visual + clay-normal render & judge calibration audit, Raylib GLB/manifest audit |
 
 ---
 
 ## Verification Plan
 
-Run from `/home/nazuko/projects/asset_factory`:
+Run from the repository root:
 
 ```bash
 # 1. ICM structure, link integrity & <8k token context budgets

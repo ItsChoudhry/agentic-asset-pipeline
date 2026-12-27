@@ -1,0 +1,145 @@
+{
+  "schema_version": "1.0.0",
+  "fixtures": {
+    "good_crate.glb": {
+      "kind": "3d",
+      "category": "prop",
+      "profile": "default-lowpoly",
+      "expected_pass": true,
+      "expected_failed_rules": []
+    },
+    "good_pillar.glb": {
+      "kind": "3d",
+      "category": "environment",
+      "profile": "default-lowpoly",
+      "expected_pass": true,
+      "expected_failed_rules": []
+    },
+    "bad_magic.glb": {
+      "kind": "3d",
+      "category": "prop",
+      "profile": "default-lowpoly",
+      "expected_pass": false,
+      "expected_failed_rules": ["GLTF_VALID_BINARY"]
+    },
+    "bad_draco.glb": {
+      "kind": "3d",
+      "category": "prop",
+      "profile": "default-lowpoly",
+      "expected_pass": false,
+      "expected_failed_rules": ["GLTF_RAYLIB_EXTENSIONS"]
+    },
+    "bad_u16_verts.glb": {
+      "kind": "3d",
+      "category": "prop",
+      "profile": "default-lowpoly",
+      "expected_pass": false,
+      "expected_failed_rules": ["GLTF_U16_VERTEX_LIMIT"]
+    },
+    "bad_morph.glb": {
+      "kind": "3d",
+      "category": "prop",
+      "profile": "default-lowpoly",
+      "expected_pass": false,
+      "expected_failed_rules": ["GLTF_NO_MORPH_TARGETS"]
+    },
+    "bad_external_uri.glb": {
+      "kind": "3d",
+      "category": "prop",
+      "profile": "default-lowpoly",
+      "expected_pass": false,
+      "expected_failed_rules": ["GLTF_EMBEDDED_RESOURCES"]
+    },
+    "bad_empty.glb": {
+      "kind": "3d",
+      "category": "prop",
+      "profile": "default-lowpoly",
+      "expected_pass": false,
+      "expected_failed_rules": ["MESH_NON_EMPTY"]
+    },
+    "bad_poly_budget.glb": {
+      "kind": "3d",
+      "category": "prop",
+      "profile": "default-lowpoly",
+      "expected_pass": false,
+      "expected_failed_rules": ["MESH_POLY_BUDGET"]
+    },
+    "bad_unapplied_scale.glb": {
+      "kind": "3d",
+      "category": "prop",
+      "profile": "default-lowpoly",
+      "expected_pass": false,
+      "expected_failed_rules": ["MESH_TRANSFORMS_APPLIED"]
+    },
+    "bad_pivot.glb": {
+      "kind": "3d",
+      "category": "prop",
+      "profile": "default-lowpoly",
+      "expected_pass": false,
+      "expected_failed_rules": ["MESH_PIVOT_ANCHOR"]
+    },
+    "bad_degenerate.glb": {
+      "kind": "3d",
+      "category": "prop",
+      "profile": "default-lowpoly",
+      "expected_pass": false,
+      "expected_failed_rules": ["MESH_HYGIENE_DEGENERATE"]
+    },
+    "bad_npot_tex.glb": {
+      "kind": "3d",
+      "category": "prop",
+      "profile": "default-lowpoly",
+      "expected_pass": false,
+      "expected_failed_rules": ["TEX_BUDGET_AND_POT"]
+    },
+    "bad_mat_budget.glb": {
+      "kind": "3d",
+      "category": "prop",
+      "profile": "default-lowpoly",
+      "expected_pass": false,
+      "expected_failed_rules": ["MAT_COUNT_BUDGET"]
+    },
+    "bad_flipped_normals.glb": {
+      "kind": "3d",
+      "category": "prop",
+      "profile": "default-lowpoly",
+      "expected_pass": false,
+      "expected_failed_rules": ["MESH_HYGIENE_NORMALS"]
+    },
+    "good_sprite.png": {
+      "kind": "2d",
+      "category": "sprite",
+      "profile": "default-lowpoly",
+      "expected_pass": true,
+      "expected_failed_rules": []
+    },
+    "bad_corrupt.png": {
+      "kind": "2d",
+      "category": "sprite",
+      "profile": "default-lowpoly",
+      "expected_pass": false,
+      "expected_failed_rules": ["IMG_VALID_PNG"]
+    },
+    "bad_oversize.png": {
+      "kind": "2d",
+      "category": "sprite",
+      "profile": "default-lowpoly",
+      "expected_pass": false,
+      "expected_failed_rules": ["IMG_DIMENSIONS"]
+    },
+    "bad_no_alpha.png": {
+      "kind": "2d",
+      "category": "sprite",
+      "profile": "default-lowpoly",
+      "expected_pass": false,
+      "expected_failed_rules": ["IMG_ALPHA_CLEAN"]
+    },
+    "bad_empty_alpha.png": {
+      "kind": "2d",
+      "category": "sprite",
+      "profile": "default-lowpoly",
+      "expected_pass": false,
+      "expected_failed_rules": ["IMG_CONTENT_COVERAGE"]
+    }
+  }
+}
