@@ -1,0 +1,181 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://asset-factory.local/schemas/scene-manifest.schema.json",
+  "title": "SceneManifest",
+  "description": "Multi-asset choreographed scene export manifest schema for scene_manifest.json",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema_version",
+    "scene_id",
+    "profile",
+    "duration_sec",
+    "fps",
+    "loop",
+    "cast",
+    "timeline"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "1.0.0"
+    },
+    "scene_id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]*$"
+    },
+    "profile": {
+      "type": "string",
+      "minLength": 1
+    },
+    "duration_sec": {
+      "type": "number",
+      "exclusiveMinimum": 0
+    },
+    "fps": {
+      "type": "number",
+      "exclusiveMinimum": 0
+    },
+    "loop": {
+      "type": "boolean"
+    },
+    "cast": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": ["actor_id", "asset_id", "glb", "spawn_pos"],
+        "properties": {
+          "actor_id": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9_-]*$"
+          },
+          "asset_id": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]*$"
+          },
+          "glb": {
+            "type": "string",
+            "minLength": 1
+          },
+          "manifest": {
+            "type": "string",
+            "minLength": 1
+          },
+          "spawn_pos": { "$ref": "#/$defs/vec3" },
+          "spawn_rot_deg": { "$ref": "#/$defs/vec3" },
+          "spawn_scale": { "$ref": "#/$defs/vec3" },
+          "attach_to": {
+            "anyOf": [
+              {
+                "type": "object",
+                "additionalProperties": true,
+                "required": ["parent_actor", "parent_socket", "child_socket"],
+                "properties": {
+                  "parent_actor": { "type": "string", "minLength": 1 },
+                  "parent_socket": { "type": "string", "minLength": 1 },
+                  "child_socket": { "type": "string", "minLength": 1 },
+                  "roll_deg": { "type": "number" }
+                }
+              },
+              { "type": "null" }
+            ]
+          }
+        }
+      }
+    },
+    "timeline": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": ["actor_id", "clip", "start_sec", "duration_sec"],
+        "properties": {
+          "actor_id": { "type": "string", "minLength": 1 },
+          "clip": { "type": "string", "minLength": 1 },
+          "start_sec": { "type": "number", "minimum": 0.0 },
+          "duration_sec": { "type": "number", "exclusiveMinimum": 0 },
+          "loop": { "type": "boolean" },
+          "speed": { "type": "number", "exclusiveMinimum": 0 },
+          "world_path": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": true,
+              "required": ["t_sec", "pos"],
+              "properties": {
+                "t_sec": { "type": "number", "minimum": 0.0 },
+                "pos": { "$ref": "#/$defs/vec3" },
+                "rot_y_deg": { "type": "number" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "camera": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["mode", "keyframes"],
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": ["static", "orbit", "keyframes"]
+        },
+        "keyframes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": true,
+            "required": ["t_sec", "pos", "target"],
+            "properties": {
+              "t_sec": { "type": "number", "minimum": 0.0 },
+              "pos": { "$ref": "#/$defs/vec3" },
+              "target": { "$ref": "#/$defs/vec3" },
+              "lens_mm": { "type": "number", "exclusiveMinimum": 0 }
+            }
+          }
+        }
+      }
+    },
+    "outputs": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["preview_gif"],
+      "properties": {
+        "scene_blend": { "type": "string" },
+        "scene_glb": { "type": ["string", "null"] },
+        "preview_gif": { "type": "string", "minLength": 1 },
+        "preview_mp4": { "type": ["string", "null"] },
+        "eval_sheet": { "type": "string" }
+      }
+    },
+    "eval": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "deterministic_pass",
+        "visual_checks_passed",
+        "visual_checks_total",
+        "attempts",
+        "human_approved"
+      ],
+      "properties": {
+        "deterministic_pass": { "type": "boolean" },
+        "visual_checks_passed": { "type": "integer", "minimum": 0 },
+        "visual_checks_total": { "type": "integer", "minimum": 0 },
+        "attempts": { "type": "integer", "minimum": 0 },
+        "human_approved": { "type": "boolean" }
+      }
+    }
+  },
+  "$defs": {
+    "vec3": {
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 3,
+      "items": { "type": "number" }
+    }
+  }
+}

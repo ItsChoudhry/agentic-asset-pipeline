@@ -19,6 +19,26 @@ Enforced by `_tools/eval_gate.py` using thresholds from the asset's profile (`[e
 
 - When both `02_generate`-routed and `03_normalize`-routed deterministic failures occur, `02_generate` takes strict precedence.
 
-- If **both** Tier 1 and Tier 2 pass, `04_eval/check.md` starts with `pass` (exit `0`).
-- If any check fails and `attempt < max_iterations`, `04_eval/check.md` starts with `fail: <route_on_fail> - <summary>` (exit `1`).
-- If `attempt >= max_iterations` (default `3`), `04_eval/check.md` starts with `fail: escalate - max iterations (<N>) reached` (exit `1`) and halts for human intervention.
+## Animation & Scene Gate Routing (`--clip`, `--merged`, `--scene`)
+
+Evaluated by `_tools/eval_gate.py` against [3d-anim-rubric.md](3d-anim-rubric.md) and [3d-anim-rules.md](../specs/3d-anim-rules.md) under the same `max_iterations` (default `3`) escalation and `--override-pass` rules:
+
+| Mode | Failure Source | `route_on_fail` | Fix Scope |
+|---|---|---|---|
+| `--clip <name>` | `ANIM_MANIFEST_SYNC` | `04_anim_export` | Re-sync clip/merged manifest & metadata |
+| `--clip <name>` | Other `ANIM_*`, `RIG_*`, `SOCKET_*`, or visual animation failure (`ANIM_SILHOUETTE_AND_ARCS`, `ANIM_WEIGHT_AND_CONTACT`, `ANIM_DEFORMATION_AND_SOCKETS`, `ANIM_LOOP_AND_TIMING`) | `02_author` | Fix `motion_plan.json` poses, IK, secondary chains, or loop seam in `clip.glb` |
+| `--clip <name>` | Visual `ANIM_INTENT_AND_REF_MATCH` brief/ref mismatch | `01_anim_brief` | Revise clip `brief.md` or reference beats |
+| `--clip <name>` | Visual defect rooted in base mesh, weight painting, or socket placement | `02_generate` | Fix base rig/skinning/sockets upstream |
+| `--scene <scene-id>` | Staging, camera, timing, mating, or `SCENE_CHOREOGRAPHY_COHESION` failure | `02_choreo` | Re-choreograph `scene.blend` / timeline / camera |
+| `--scene <scene-id>` | Scene brief/cast intent mismatch | `01_anim_brief` | Revise scene `01_brief/prompt.md` or cast list |
+| `--scene <scene-id>` | Scene manifest or export packaging error | `04_anim_export` | Re-export `scene_manifest.json` / previews |
+
+- **`--clip <name>`**: Reads/writes `assets/<id>/06_animate/clips/<clip>/` (`metrics.json`, `visual_eval.md`, `history.jsonl`, `check.md`); `valid_routes` for visual evaluation are `01_anim_brief`, `02_author`, `02_generate` (default `02_author`).
+- **`--merged`** *(run during `04_anim_export`)*: Verifies `06_animate/merged/metrics.json` `passed == true`, every clip in `06_animate/merged/clips_meta.json` has `06_animate/clips/<clip>/check.md` starting with `pass` (plus human sign-off or `--force`), and writes `06_animate/check.md`.
+- **`--scene <scene-id>`**: Reads/writes `scenes/<scene-id>/03_eval/`; `valid_routes` for visual evaluation are `01_anim_brief`, `02_choreo`, `04_anim_export` (default `02_choreo`).
+
+## Gate Verdict Output
+
+- If **both** Tier 1 and Tier 2 pass, `check.md` starts with `pass` (exit `0`).
+- If any check fails and `attempt < max_iterations`, `check.md` starts with `fail: <route_on_fail> - <summary>` (exit `1`).
+- If `attempt >= max_iterations` (default `3`), `check.md` starts with `fail: escalate - max iterations (<N>) reached` (exit `1`) and halts for human intervention.

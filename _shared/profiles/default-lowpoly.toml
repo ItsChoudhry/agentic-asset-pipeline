@@ -65,6 +65,23 @@ bake_socket_bones = false
 socket_bounds_margin_ratio = 0.30
 max_socket_name_len = 63
 
+[animations_3d]
+max_clips = 32
+max_clip_name_len = 31
+min_duration_sec = 0.05
+max_duration_sec = 30.0
+default_fps = 30
+allowed_fps = [12, 15, 24, 30, 60]
+allowed_interpolations = ["LINEAR", "STEP"]
+max_quat_norm_error = 0.001
+max_bone_scale_error = 0.001
+loop_pos_epsilon_m = 0.005
+loop_rot_epsilon_deg = 1.5
+loop_scale_epsilon = 0.001
+floor_penetration_tolerance_m = 0.03
+max_bounds_expansion_ratio = 3.5
+allow_non_skinned_node_anims = false
+
 [budgets_2d.sprite]
 max_width = 512
 max_height = 512

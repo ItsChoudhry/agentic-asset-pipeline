@@ -36,6 +36,11 @@ Infer rig & socket defaults from the prompt and `01_brief/inspos/` without over-
 
 **Cross-asset pack mating**: Align socket names and types across pack members—e.g. character `hand_r` (`equip`, `aligned`) ↔ weapon `grip_primary` (`grip`, `aligned`), and modular kit `snap_east` ↔ `snap_west` (`snap`, `opposing` with `+Z` outward normal and matching grid width). Pass `--rig`, `--rest-pose`, `--chains`, and `--sockets` to `new_asset.py` to pre-populate `CONTEXT.md`.
 
+## Optional Animation Clips & Multi-Asset Scenes
+
+- **Animation clips (`3d` rigged assets)**: When the user requests animations (e.g., `idle`, `walk`, `attack_heavy`, `open`, `spin_loop`), stamp each clip after `03_normalize` via `python3 -I _tools/new_animation.py <id> --clip <name> [--ref <path>] [--loop] [--fps 30] [--duration 1.0] [--preset <preset>]`. Keep clip names ASCII `snake_case` (`1..31` bytes).
+- **Multi-asset scenes**: When the user asks to stage/choreograph multiple exported assets together (e.g., knight holding sword next to opening chest and spinning windmill), stamp a scene via `python3 -I _tools/new_scene.py <scene-id> --profile <profile> --assets a,b,c --duration 5.0 --fps 30 [--loop]` and lock the cast/camera/timeline in `scenes/<scene-id>/01_brief/prompt.md`.
+
 ## Guardrails
 
 - **Local-only v1**: Use local generation lanes only (`local-bpy` procedural `bpy` or local 2D generator / provided `raw.png`). Never configure or invoke remote/cloud offload.

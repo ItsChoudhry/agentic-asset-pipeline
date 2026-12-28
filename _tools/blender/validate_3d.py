@@ -155,12 +155,50 @@ def main(argv: list[str] | None = None) -> int:
         help="Optional comma-separated declared socket names override",
     )
     parser.add_argument(
+        "--check-animations",
+        action="store_true",
+        help="Enable animation checks (auto-enabled when GLB has animations or --expect-animations)",
+    )
+    parser.add_argument(
+        "--expect-animations",
+        action="store_true",
+        help="Require >= 1 animation clip and run ANIM_* checks",
+    )
+    parser.add_argument(
+        "--clip-meta",
+        type=Path,
+        default=None,
+        help="Optional clip_meta.json or clips_meta.json for animation metadata precedence",
+    )
+    parser.add_argument(
+        "--manifest",
+        type=Path,
+        default=None,
+        help="Optional manifest.json for ANIM_MANIFEST_SYNC and clip metadata",
+    )
+    parser.add_argument(
         "--out",
         type=Path,
         default=None,
         help="Output metrics.json path (default: print to stdout)",
     )
     args = parser.parse_args(kit.parse_blender_argv(argv))
+
+    clip_meta_data: Any = None
+    if args.clip_meta is not None:
+        if not args.clip_meta.is_file():
+            print(f"error: --clip-meta file not found: {args.clip_meta}", file=sys.stderr)
+            return 1
+        clip_meta_data = json.loads(args.clip_meta.read_text(encoding="utf-8"))
+
+    manifest_data: dict[str, Any] | None = None
+    export_dir: Path | None = None
+    if args.manifest is not None:
+        if not args.manifest.is_file():
+            print(f"error: --manifest file not found: {args.manifest}", file=sys.stderr)
+            return 1
+        manifest_data = json.loads(args.manifest.read_text(encoding="utf-8"))
+        export_dir = args.manifest.resolve().parent
 
     context_fm: dict[str, Any] = {}
     prompt_fm: dict[str, Any] = {}
@@ -259,12 +297,16 @@ def main(argv: list[str] | None = None) -> int:
     )
     socket_storage = str(sockets_cfg.get("socket_storage", "manifest_and_gltf_empty"))
 
-    # 1. Run GLB container + RIG_* checks first
+    # 1. Run GLB container + RIG_* + ANIM_* checks first
     gltf_checks, gltf_stats, gltf_json = validate_gltf.run_gltf_checks(
         args.input,
         profile,
         category=category,
         rig_archetype=rig_archetype,
+        expect_animations=bool(args.expect_animations),
+        clip_meta=clip_meta_data,
+        manifest_data=manifest_data,
+        export_dir=export_dir,
     )
     declared_foliage = (
         foliage_mode.lower()
@@ -339,8 +381,36 @@ def main(argv: list[str] | None = None) -> int:
         _write_metrics(args.out, metrics)
         return 1
 
+    gltf_anims = (gltf_json or {}).get("animations") or []
+    anim_checks_enabled = len(gltf_anims) > 0 or bool(args.expect_animations) or (
+        bool(args.check_animations) and len(gltf_anims) > 0
+    )
+
+    # Resolve FPS from --clip-meta / animations[0].extras / 30 BEFORE kit.import_glb()
+    import_fps = 30
+    if gltf_anims:
+        meta0 = validate_gltf.resolve_clip_metadata(
+            0,
+            gltf_anims[0] if isinstance(gltf_anims[0], dict) else {},
+            clip_meta_data,
+            manifest_data,
+            default_fps=30.0,
+        )
+        try:
+            import_fps = max(1, int(round(float(meta0.get("fps") or 30))))
+        except (TypeError, ValueError):
+            import_fps = 30
+    elif isinstance(clip_meta_data, dict):
+        raw_cm_fps = clip_meta_data.get("fps")
+        if raw_cm_fps is None and isinstance(clip_meta_data.get("clips"), list) and clip_meta_data["clips"]:
+            raw_cm_fps = clip_meta_data["clips"][0].get("fps")
+        if raw_cm_fps is not None:
+            import_fps = max(1, int(round(float(raw_cm_fps))))
+
     # 2. Import GLB in Blender inside try/except
     kit.clear_scene()
+    bpy.context.scene.render.fps = int(import_fps)
+    bpy.context.scene.render.fps_base = 1.0
     try:
         kit.import_glb(args.input)
     except Exception as exc:
@@ -894,13 +964,221 @@ def main(argv: list[str] | None = None) -> int:
             )
         )
 
-    all_checks = gltf_checks + mesh_checks + socket_checks
+    # 4. ANIM_FLOOR_CONTACT_SANITY & extensions_preview.animations (only when animated / --expect-animations)
+    anim_blender_checks: list[dict[str, Any]] = []
+    anims_preview: list[dict[str, Any]] = []
+    if anim_checks_enabled:
+        anim_cfg = profile.get("animations_3d", {})
+        floor_tol_m = float(anim_cfg.get("floor_penetration_tolerance_m", 0.03))
+        max_bounds_ratio = float(anim_cfg.get("max_bounds_expansion_ratio", 3.5))
+        rest_max_extent = max(sz_yup) if sz_yup else 0.0
+
+        if len(gltf_anims) == 0:
+            anim_blender_checks.append(
+                _make_check(
+                    "ANIM_FLOOR_CONTACT_SANITY",
+                    False,
+                    "Cannot evaluate animation floor contact: 0 animations in GLB",
+                    actual=0,
+                    limit={"min_clips": 1},
+                )
+            )
+        else:
+            scene = bpy.context.scene
+            arms = kit.get_armature_objects(scene)
+            arm_obj = arms[0] if arms else None
+            accessors_json = (gltf_json or {}).get("accessors") or []
+
+            # Mute NLA tracks so each Action can be evaluated in isolation
+            for s_obj in scene.objects:
+                ad = getattr(s_obj, "animation_data", None)
+                if ad is not None:
+                    for tr in ad.nla_tracks:
+                        tr.mute = True
+
+            non_finite_verts = False
+            worst_min_y = float("inf")
+            worst_bounds_ratio = 0.0
+            floor_errors: list[str] = []
+            bounds_errors: list[str] = []
+
+            actions_by_name = {act.name: act for act in bpy.data.actions}
+
+            for a_idx, g_anim in enumerate(gltf_anims):
+                if not isinstance(g_anim, dict):
+                    continue
+                clip_name = str(g_anim.get("name") or f"clip_{a_idx}")
+
+                glb_dur = 0.0
+                for samp in g_anim.get("samplers") or []:
+                    in_idx = samp.get("input") if isinstance(samp, dict) else None
+                    if isinstance(in_idx, int) and 0 <= in_idx < len(accessors_json):
+                        mx = accessors_json[in_idx].get("max")
+                        if isinstance(mx, list) and mx:
+                            glb_dur = max(glb_dur, float(mx[0]))
+
+                meta = validate_gltf.resolve_clip_metadata(
+                    a_idx,
+                    g_anim,
+                    clip_meta_data,
+                    manifest_data,
+                    default_fps=float(import_fps),
+                )
+                clip_fps = meta["fps"]
+                clip_fc = int(
+                    meta["frame_count"]
+                    or max(2, int(round(glb_dur * float(clip_fps))) + 1)
+                )
+                anims_preview.append(
+                    {
+                        "name": clip_name,
+                        "index": a_idx,
+                        "duration_sec": round(glb_dur, 6),
+                        "fps": clip_fps,
+                        "frame_count": clip_fc,
+                        "loop": bool(meta["loop"]),
+                        "root_motion": bool(meta["root_motion"]),
+                        "root_motion_bone": meta["root_motion_bone"],
+                        "root_motion_delta": meta["root_motion_delta"],
+                        "events": list(meta["events"] or []),
+                    }
+                )
+
+                target_action = actions_by_name.get(clip_name)
+                if target_action is None and 0 <= a_idx < len(bpy.data.actions):
+                    target_action = bpy.data.actions[a_idx]
+
+                if arm_obj is not None and arm_obj.pose is not None:
+                    for pb in arm_obj.pose.bones:
+                        pb.location = (0.0, 0.0, 0.0)
+                        pb.rotation_mode = "QUATERNION"
+                        pb.rotation_quaternion = (1.0, 0.0, 0.0, 0.0)
+                        pb.scale = (1.0, 1.0, 1.0)
+
+                fr0 = 0.0
+                fr1 = max(1.0, glb_dur * float(import_fps))
+                if target_action is not None:
+                    target_obj = arm_obj
+                    if target_obj is None:
+                        for s_obj in scene.objects:
+                            if getattr(s_obj, "animation_data", None) is not None:
+                                target_obj = s_obj
+                                break
+                    if target_obj is not None:
+                        ad = target_obj.animation_data_create()
+                        ad.action = target_action
+                        for sl in target_action.slots:
+                            if sl.target_id_type == target_obj.id_type:
+                                ad.action_slot = sl
+                                break
+                    fr0 = float(target_action.frame_range[0])
+                    fr1 = max(float(target_action.frame_range[1]), fr0 + glb_dur * float(import_fps))
+
+                sample_count = max(9, min(33, clip_fc))
+                clip_min_y = float("inf")
+                clip_max_ratio = 0.0
+
+                for si in range(sample_count):
+                    t_norm = si / float(sample_count - 1)
+                    f = fr0 + t_norm * (fr1 - fr0)
+                    int_f = math.floor(f)
+                    sub = f - int_f
+                    if sub > 0.999999:
+                        int_f += 1
+                        sub = 0.0
+                    scene.frame_set(int(int_f), subframe=float(sub))
+                    bpy.context.view_layer.update()
+
+                    depsgraph = bpy.context.evaluated_depsgraph_get()
+                    xs: list[float] = []
+                    ys: list[float] = []
+                    zs: list[float] = []
+                    for m_obj in meshes:
+                        ev = m_obj.evaluated_get(depsgraph)
+                        me = ev.to_mesh()
+                        mw = ev.matrix_world
+                        for v in me.vertices:
+                            w = mw @ v.co
+                            if not (math.isfinite(w.x) and math.isfinite(w.y) and math.isfinite(w.z)):
+                                non_finite_verts = True
+                            else:
+                                xs.append(w.x)
+                                ys.append(w.z)
+                                zs.append(-w.y)
+                        ev.to_mesh_clear()
+
+                    if ys:
+                        f_min_y = min(ys)
+                        clip_min_y = min(clip_min_y, f_min_y)
+                        worst_min_y = min(worst_min_y, f_min_y)
+                        f_ext = max(max(xs) - min(xs), max(ys) - min(ys), max(zs) - min(zs))
+                        if rest_max_extent > 1e-4:
+                            ratio = f_ext / rest_max_extent
+                            clip_max_ratio = max(clip_max_ratio, ratio)
+                            worst_bounds_ratio = max(worst_bounds_ratio, ratio)
+
+                if pivot == "bottom-center" and clip_min_y < -floor_tol_m:
+                    floor_errors.append(
+                        f"clip '{clip_name}' min_y={clip_min_y:.4f}m < -{floor_tol_m:.4f}m"
+                    )
+                if rest_max_extent > 1e-4 and clip_max_ratio > max_bounds_ratio:
+                    bounds_errors.append(
+                        f"clip '{clip_name}' bounds expansion {clip_max_ratio:.3f}x > {max_bounds_ratio:.3f}x"
+                    )
+
+            sanity_errs: list[str] = []
+            if non_finite_verts:
+                sanity_errs.append("non-finite deformed world vertices encountered")
+            sanity_errs.extend(floor_errors)
+            sanity_errs.extend(bounds_errors)
+
+            anim_blender_checks.append(
+                _make_check(
+                    "ANIM_FLOOR_CONTACT_SANITY",
+                    len(sanity_errs) == 0,
+                    f"Animated bounds expansion {worst_bounds_ratio:.2f}x <= {max_bounds_ratio:.2f}x and min_y={worst_min_y:.4f}m"
+                    if not sanity_errs
+                    else "; ".join(sanity_errs),
+                    actual={
+                        "min_y_yup": round(worst_min_y, 6) if math.isfinite(worst_min_y) else None,
+                        "bounds_expansion_ratio": round(worst_bounds_ratio, 4),
+                        "non_finite_verts": non_finite_verts,
+                        "errors": sanity_errs,
+                    },
+                    limit={
+                        "floor_penetration_tolerance_m": floor_tol_m if pivot == "bottom-center" else None,
+                        "max_bounds_expansion_ratio": max_bounds_ratio,
+                    },
+                )
+            )
+
+    all_checks = gltf_checks + mesh_checks + socket_checks + anim_blender_checks
     passed = all(c["passed"] for c in all_checks)
     bone_count = (
         int(rig_meta["bone_count"])
         if rig_meta is not None
         else int(gltf_stats.get("bone_count", 0))
     )
+
+    stats_out: dict[str, Any] = {
+        "triangles": total_tris,
+        "vertices": total_verts,
+        "meshes": len(meshes),
+        "materials": mat_count,
+        "max_texture_px": max_tex_px,
+        "file_bytes": file_bytes,
+        "bone_count": bone_count,
+        "socket_count": len(sockets_meta),
+        "has_vertex_color": has_vertex_color,
+        "bounds": bounds_dict,
+    }
+    ext_preview_out: dict[str, Any] = {
+        "rig": rig_meta,
+        "sockets": sockets_meta,
+    }
+    if anim_checks_enabled:
+        stats_out["clip_count"] = len(gltf_anims)
+        ext_preview_out["animations"] = anims_preview
 
     metrics = {
         "schema_version": "1.0.0",
@@ -911,22 +1189,8 @@ def main(argv: list[str] | None = None) -> int:
         "target_file": target_file,
         "passed": passed,
         "checks": all_checks,
-        "stats": {
-            "triangles": total_tris,
-            "vertices": total_verts,
-            "meshes": len(meshes),
-            "materials": mat_count,
-            "max_texture_px": max_tex_px,
-            "file_bytes": file_bytes,
-            "bone_count": bone_count,
-            "socket_count": len(sockets_meta),
-            "has_vertex_color": has_vertex_color,
-            "bounds": bounds_dict,
-        },
-        "extensions_preview": {
-            "rig": rig_meta,
-            "sockets": sockets_meta,
-        },
+        "stats": stats_out,
+        "extensions_preview": ext_preview_out,
     }
     _write_metrics(args.out, metrics)
     return 0 if passed else 1

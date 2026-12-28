@@ -311,6 +311,113 @@ def _validate_manifest_basic(manifest: dict[str, Any]) -> None:
         raise ValueError(f"Invalid sha256: {manifest['sha256']}")
 
 
+def _build_anim_manifest_entries(
+    asset_dir: Path,
+    export_dir: Path,
+) -> list[dict[str, Any]]:
+    """Load merged animation clip metadata, copy preview GIF/MP4s, and format manifest entries."""
+    merged_dir = asset_dir / "06_animate" / "merged"
+    clips_meta_path = merged_dir / "clips_meta.json"
+    raw_clips: list[dict[str, Any]] = []
+
+    if clips_meta_path.is_file():
+        payload = json.loads(clips_meta_path.read_text(encoding="utf-8"))
+        if isinstance(payload, dict) and isinstance(payload.get("clips"), list):
+            raw_clips = payload["clips"]
+        elif isinstance(payload, list):
+            raw_clips = payload
+    else:
+        merged_metrics_path = merged_dir / "metrics.json"
+        if merged_metrics_path.is_file():
+            m_data = json.loads(merged_metrics_path.read_text(encoding="utf-8"))
+            ext_prev = m_data.get("extensions_preview")
+            if isinstance(ext_prev, dict) and isinstance(ext_prev.get("animations"), list):
+                raw_clips = ext_prev["animations"]
+
+    if not raw_clips:
+        raise ValueError(
+            f"No clip metadata found in {clips_meta_path} or {merged_dir / 'metrics.json'}"
+        )
+
+    entries: list[dict[str, Any]] = []
+    for idx, raw in enumerate(raw_clips):
+        if not isinstance(raw, dict):
+            continue
+        clip_name = str(raw.get("name") or "").strip()
+        if not clip_name:
+            raise ValueError(f"Clip entry at index {idx} is missing 'name'")
+
+        clip_index = int(raw.get("index", idx))
+        duration_sec = float(raw["duration_sec"])
+        fps_raw = raw.get("fps", 30)
+        fps: int | float = int(fps_raw) if float(fps_raw).is_integer() else float(fps_raw)
+        frame_count = int(raw.get("frame_count") or max(2, int(round(duration_sec * float(fps))) + 1))
+        loop = bool(raw.get("loop", False))
+        root_motion = bool(raw.get("root_motion", False))
+        root_motion_bone = raw.get("root_motion_bone", None)
+        if root_motion_bone is not None:
+            root_motion_bone = str(root_motion_bone)
+        rm_delta = raw.get("root_motion_delta", None)
+        if rm_delta is not None:
+            rm_delta = [float(rm_delta[0]), float(rm_delta[1]), float(rm_delta[2])]
+
+        clip_dir = asset_dir / "06_animate" / "clips" / clip_name
+        gif_src = clip_dir / f"anim_{clip_name}.gif"
+        mp4_src = clip_dir / f"anim_{clip_name}.mp4"
+        preview_name: str | None = None
+        if gif_src.is_file():
+            preview_name = f"anim_{clip_name}.gif"
+            shutil.copy2(gif_src, export_dir / preview_name)
+        if mp4_src.is_file():
+            shutil.copy2(mp4_src, export_dir / f"anim_{clip_name}.mp4")
+
+        norm_events: list[dict[str, Any]] = []
+        for ev in raw.get("events") or []:
+            if not isinstance(ev, dict):
+                continue
+            ev_name = str(ev.get("name") or "").strip()
+            if not ev_name:
+                continue
+            if "t_norm" in ev and ev["t_norm"] is not None:
+                t_norm = float(ev["t_norm"])
+            elif "t" in ev and ev["t"] is not None:
+                t_norm = float(ev["t"])
+            elif "t_sec" in ev and ev["t_sec"] is not None and duration_sec > 0:
+                t_norm = float(ev["t_sec"]) / duration_sec
+            else:
+                t_norm = 0.0
+            t_norm = max(0.0, min(1.0, t_norm))
+            ev_entry: dict[str, Any] = {
+                "name": ev_name,
+                "t_norm": round(t_norm, 6),
+                "socket": ev.get("socket", None),
+                "payload": ev.get("payload", None),
+            }
+            if ev.get("t_sec") is not None:
+                ev_entry["t_sec"] = round(float(ev["t_sec"]), 6)
+            else:
+                ev_entry["t_sec"] = round(t_norm * duration_sec, 6)
+            norm_events.append(ev_entry)
+
+        entries.append(
+            {
+                "name": clip_name,
+                "index": clip_index,
+                "duration_sec": duration_sec,
+                "fps": fps,
+                "frame_count": frame_count,
+                "loop": loop,
+                "root_motion": root_motion,
+                "root_motion_bone": root_motion_bone,
+                "root_motion_delta": rm_delta,
+                "preview": preview_name,
+                "events": norm_events,
+            }
+        )
+
+    return entries
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Export verified asset and generate manifest.json under exports/<profile>/<id>/."
@@ -331,6 +438,17 @@ def main(argv: list[str] | None = None) -> int:
         "--version",
         default=None,
         help="Override manifest version string (default: CONTEXT.md version or 0.1.0)",
+    )
+    anim_grp = parser.add_mutually_exclusive_group()
+    anim_grp.add_argument(
+        "--with-animations",
+        action="store_true",
+        help="Export merged animations from 06_animate/merged/animated.glb",
+    )
+    anim_grp.add_argument(
+        "--no-animations",
+        action="store_true",
+        help="Force static/non-animated export even if 06_animate/ has passed",
     )
     args = parser.parse_args(argv)
 
@@ -354,6 +472,10 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: invalid asset kind '{kind}' in {context_path}", file=sys.stderr)
         return 1
 
+    if args.with_animations and kind != "3d":
+        print("error: --with-animations is only supported for 3d assets", file=sys.stderr)
+        return 1
+
     eval_dir = asset_dir / "04_eval"
     eval_check = _first_line(eval_dir / "check.md")
     export_check = _first_line(asset_dir / "05_export" / "check.md")
@@ -374,8 +496,25 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 1
 
+    anim_check = _first_line(asset_dir / "06_animate" / "check.md")
+    merged_glb = asset_dir / "06_animate" / "merged" / "animated.glb"
+    export_anims = False
     if kind == "3d":
-        src_artifact = asset_dir / "03_normalize" / "normalized.glb"
+        if args.with_animations:
+            if not args.force and not anim_check.lower().startswith("pass"):
+                print(
+                    f"error: 06_animate/check.md is '{anim_check or 'missing'}' "
+                    "(must start with 'pass' when --with-animations is set without --force)",
+                    file=sys.stderr,
+                )
+                return 1
+            export_anims = True
+        elif not args.no_animations:
+            if anim_check.lower().startswith("pass") and merged_glb.is_file():
+                export_anims = True
+
+    if kind == "3d":
+        src_artifact = merged_glb if export_anims else (asset_dir / "03_normalize" / "normalized.glb")
         out_filename = f"{asset_id}.glb"
     else:
         src_artifact = asset_dir / "03_process" / "processed.png"
@@ -442,6 +581,14 @@ def main(argv: list[str] | None = None) -> int:
             if isinstance(sock, dict):
                 sock["gltf_node"] = None
 
+    animations_ext: list[dict[str, Any]] = []
+    if export_anims:
+        try:
+            animations_ext = _build_anim_manifest_entries(asset_dir, export_dir)
+        except Exception as exc:
+            print(f"error: failed to build animation manifest entries: {exc}", file=sys.stderr)
+            return 1
+
     sha256_hex = _sha256_file(dst_artifact)
     file_bytes = dst_artifact.stat().st_size
 
@@ -505,7 +652,7 @@ def main(argv: list[str] | None = None) -> int:
         "tags": tags,
         "extensions": {
             "rig": rig_ext,
-            "animations": [],
+            "animations": animations_ext,
             "lods": [],
             "sockets": sockets_ext,
         },
@@ -521,6 +668,28 @@ def main(argv: list[str] | None = None) -> int:
             jsonschema.validate(instance=manifest, schema=schema)
         except ImportError:
             pass
+
+    if export_anims:
+        tools_dir = str(Path(__file__).resolve().parent)
+        if tools_dir not in sys.path:
+            sys.path.insert(0, tools_dir)
+        import validate_gltf
+
+        check_fn = getattr(validate_gltf, "check_anim_manifest_sync", None)
+        if check_fn is None:
+            print(
+                "error: validate_gltf.check_anim_manifest_sync is not available "
+                "(required for animated export sync validation)",
+                file=sys.stderr,
+            )
+            return 1
+        sync_res = check_fn(dst_artifact, manifest, profile_data, export_dir=export_dir)
+        if not bool(sync_res.get("passed", False)):
+            print(
+                f"error: ANIM_MANIFEST_SYNC failed: {sync_res.get('message', sync_res)}",
+                file=sys.stderr,
+            )
+            return 1
 
     manifest_path = export_dir / "manifest.json"
     manifest_text = json.dumps(manifest, indent=2) + "\n"

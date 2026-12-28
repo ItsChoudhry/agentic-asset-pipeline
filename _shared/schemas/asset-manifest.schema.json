@@ -179,7 +179,57 @@
             }
           }
         },
-        "animations": { "type": "array", "items": { "type": "object" } },
+        "animations": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": true,
+            "required": [
+              "name",
+              "index",
+              "duration_sec",
+              "fps",
+              "frame_count",
+              "loop",
+              "root_motion",
+              "events"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 31,
+                "pattern": "^[a-z0-9][a-z0-9_]*$"
+              },
+              "index": { "type": "integer", "minimum": 0 },
+              "duration_sec": { "type": "number", "exclusiveMinimum": 0 },
+              "fps": { "type": "number", "exclusiveMinimum": 0 },
+              "frame_count": { "type": "integer", "minimum": 2 },
+              "loop": { "type": "boolean" },
+              "root_motion": { "type": "boolean" },
+              "root_motion_bone": { "type": ["string", "null"] },
+              "root_motion_delta": {
+                "anyOf": [{ "$ref": "#/$defs/vec3" }, { "type": "null" }]
+              },
+              "preview": { "type": ["string", "null"] },
+              "events": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "required": ["name", "t_norm"],
+                  "properties": {
+                    "name": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_]*$" },
+                    "t_norm": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+                    "t_sec": { "type": "number", "minimum": 0.0 },
+                    "socket": { "type": ["string", "null"] },
+                    "payload": { "type": ["object", "null"] }
+                  }
+                }
+              }
+            }
+          }
+        },
         "lods": { "type": "array", "items": { "type": "object" } },
         "sockets": {
           "type": "array",

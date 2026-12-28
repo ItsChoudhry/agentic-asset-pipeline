@@ -1,0 +1,310 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://asset-factory.local/schemas/motion-plan.schema.json",
+  "title": "MotionPlan",
+  "description": "Declarative Asset Factory +Y-up Pose & Clip DSL schema for motion_plan.json",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema_version",
+    "clip_name",
+    "duration_sec",
+    "loop"
+  ],
+  "anyOf": [
+    { "required": ["keyframes"] },
+    {
+      "required": ["base_archetype"],
+      "properties": {
+        "base_archetype": { "type": "string", "minLength": 1 }
+      }
+    },
+    {
+      "required": ["motion_source"],
+      "properties": {
+        "motion_source": {
+          "type": "object",
+          "required": ["type"],
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": ["ml_smpl_import", "ml_landmarks_ik"]
+            }
+          }
+        }
+      }
+    },
+    {
+      "required": ["actors"],
+      "properties": {
+        "actors": { "type": "object", "minProperties": 1 }
+      }
+    }
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "1.0.0"
+    },
+    "clip_name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 31,
+      "pattern": "^[a-z0-9][a-z0-9_]*$"
+    },
+    "archetype": {
+      "type": "string",
+      "default": "humanoid_core",
+      "pattern": "^[a-z0-9][a-z0-9_]*$"
+    },
+    "duration_sec": {
+      "type": "number",
+      "exclusiveMinimum": 0
+    },
+    "fps": {
+      "type": "number",
+      "default": 30,
+      "exclusiveMinimum": 0
+    },
+    "loop": {
+      "type": "boolean"
+    },
+    "root_motion": {
+      "type": "boolean",
+      "default": false
+    },
+    "root_motion_bone": {
+      "type": ["string", "null"],
+      "default": null
+    },
+    "root_motion_delta": {
+      "anyOf": [
+        { "$ref": "#/$defs/vec3" },
+        { "type": "null" }
+      ]
+    },
+    "mirror_second_half": {
+      "type": "boolean",
+      "default": false
+    },
+    "base_archetype": {
+      "type": ["string", "null"]
+    },
+    "preset_params": {
+      "type": "object",
+      "additionalProperties": true
+    },
+    "motion_source": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["type"],
+      "properties": {
+        "type": {
+          "type": "string",
+          "default": "dsl_keyframes",
+          "enum": ["dsl_keyframes", "ml_smpl_import", "ml_landmarks_ik"]
+        },
+        "source_path": {
+          "type": ["string", "null"]
+        },
+        "confidence_min": {
+          "type": "number",
+          "minimum": 0.0,
+          "maximum": 1.0
+        },
+        "params": {
+          "type": "object",
+          "additionalProperties": true
+        }
+      }
+    },
+    "keyframes": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/keyframeBeat"
+      }
+    },
+    "secondary_dynamics": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/secondaryChain"
+      }
+    },
+    "events": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/animEvent"
+      }
+    },
+    "actors": {
+      "type": "object",
+      "additionalProperties": true
+    }
+  },
+  "$defs": {
+    "vec3": {
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 3,
+      "items": { "type": "number" }
+    },
+    "pelvisPose": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "height_ratio": { "type": "number", "exclusiveMinimum": 0 },
+        "offset": { "$ref": "#/$defs/vec3" },
+        "shift_x": { "type": "number" },
+        "lean_fwd": { "type": "number" },
+        "tilt_side": { "type": "number" },
+        "twist": { "type": "number" }
+      }
+    },
+    "torsoPose": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "lean_fwd": { "type": "number" },
+        "tilt_side": { "type": "number" },
+        "twist": { "type": "number" }
+      }
+    },
+    "neckPose": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "pitch": { "type": "number" },
+        "yaw": { "type": "number" },
+        "roll": { "type": "number" }
+      }
+    },
+    "headPose": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "look_pitch": { "type": "number" },
+        "look_yaw": { "type": "number" },
+        "tilt_side": { "type": "number" }
+      }
+    },
+    "armPose": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "mode": { "type": "string", "enum": ["fk", "ik"] },
+        "shoulder_raise": { "type": "number" },
+        "raise": { "type": "number" },
+        "swing": { "type": "number" },
+        "roll": { "type": "number" },
+        "elbow_bend": { "type": "number" },
+        "wrist_twist": { "type": "number" },
+        "target_pos": { "$ref": "#/$defs/vec3" },
+        "target_socket": { "type": "string", "minLength": 1 },
+        "pole_dir": { "$ref": "#/$defs/vec3" }
+      }
+    },
+    "legPose": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "mode": { "type": "string", "enum": ["ik", "fk"] },
+        "planted": { "type": "boolean" },
+        "pos_rel_hips": { "$ref": "#/$defs/vec3" },
+        "target_pos": { "$ref": "#/$defs/vec3" },
+        "pole_dir": { "$ref": "#/$defs/vec3" },
+        "heel_lift": { "type": "number" },
+        "toe_roll": { "type": "number" },
+        "hip_pitch": { "type": "number" },
+        "hip_roll": { "type": "number" },
+        "hip_yaw": { "type": "number" },
+        "knee_bend": { "type": "number" },
+        "ankle_pitch": { "type": "number" }
+      }
+    },
+    "jointOverride": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "rot_x": { "type": "number" },
+        "rot_y": { "type": "number" },
+        "rot_z": { "type": "number" },
+        "pos": { "$ref": "#/$defs/vec3" },
+        "scale": { "$ref": "#/$defs/vec3" },
+        "space": { "type": "string", "enum": ["character", "bone_local"] }
+      }
+    },
+    "keyframeBeat": {
+      "type": "object",
+      "additionalProperties": true,
+      "anyOf": [
+        { "required": ["t"] },
+        { "required": ["t_sec"] }
+      ],
+      "properties": {
+        "t": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+        "t_sec": { "type": "number", "minimum": 0.0 },
+        "curve_out": {
+          "type": "string",
+          "default": "ease_in_out",
+          "enum": ["ease_in_out", "snappy_strike", "overshoot", "linear_loop", "hold"]
+        },
+        "pelvis": { "$ref": "#/$defs/pelvisPose" },
+        "spine": { "$ref": "#/$defs/torsoPose" },
+        "chest": { "$ref": "#/$defs/torsoPose" },
+        "neck": { "$ref": "#/$defs/neckPose" },
+        "head": { "$ref": "#/$defs/headPose" },
+        "arm_l": { "$ref": "#/$defs/armPose" },
+        "arm_r": { "$ref": "#/$defs/armPose" },
+        "leg_l": { "$ref": "#/$defs/legPose" },
+        "leg_r": { "$ref": "#/$defs/legPose" },
+        "joints": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/jointOverride" }
+        },
+        "squash": {
+          "type": "object",
+          "additionalProperties": true,
+          "properties": {
+            "factor": { "type": "number", "exclusiveMinimum": 0 }
+          }
+        }
+      }
+    },
+    "secondaryChain": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["f", "zeta", "r"],
+      "properties": {
+        "bones": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "f": { "type": "number", "exclusiveMinimum": 0 },
+        "zeta": { "type": "number", "minimum": 0 },
+        "r": { "type": "number" },
+        "gravity": { "type": "number" },
+        "wind": { "$ref": "#/$defs/vec3" },
+        "drag": { "type": "number" },
+        "max_angle_deg": { "type": "number", "minimum": 0 },
+        "min_back_z": { "type": "number" },
+        "collision_radius": { "type": "number", "minimum": 0 }
+      }
+    },
+    "animEvent": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["name"],
+      "anyOf": [
+        { "required": ["t"] },
+        { "required": ["t_norm"] }
+      ],
+      "properties": {
+        "name": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_]*$" },
+        "t": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+        "t_norm": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+        "socket": { "type": ["string", "null"] },
+        "payload": { "type": ["object", "null"] }
+      }
+    }
+  }
+}

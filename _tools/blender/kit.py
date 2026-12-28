@@ -4,7 +4,10 @@
 from __future__ import annotations
 
 import argparse
+import copy
+import json
 import math
+import struct
 import sys
 import tomllib
 from pathlib import Path
@@ -441,10 +444,193 @@ def _expand_export_selection(objects: list[bpy.types.Object]) -> list[bpy.types.
     return selected
 
 
+def _fix_glb_quaternion_continuity(out_path: Path) -> bool:
+    """Enforce hemisphere continuity on LINEAR rotation samplers in an exported GLB."""
+    glb_magic = 0x46546C67
+    chunk_json = 0x4E4F534A
+    chunk_bin = 0x004E4942
+
+    data = out_path.read_bytes()
+    if len(data) < 20:
+        return False
+    magic, version, declared_len = struct.unpack("<III", data[:12])
+    if magic != glb_magic or version != 2 or declared_len != len(data):
+        return False
+
+    c0_len, c0_type = struct.unpack("<II", data[12:20])
+    if c0_type != chunk_json or 20 + c0_len > len(data):
+        return False
+    gltf_json = json.loads(data[20 : 20 + c0_len].decode("utf-8"))
+    if not isinstance(gltf_json, dict):
+        return False
+
+    bin_blob: bytes | None = None
+    extra_chunks: list[tuple[int, bytes]] = []
+    offset = 20 + c0_len
+    while offset + 8 <= len(data):
+        c_len, c_type = struct.unpack("<II", data[offset : offset + 8])
+        c_end = offset + 8 + c_len
+        if c_end > len(data):
+            return False
+        payload = data[offset + 8 : c_end]
+        if c_type == chunk_bin and bin_blob is None:
+            bin_blob = payload
+        else:
+            extra_chunks.append((c_type, payload))
+        offset = c_end
+
+    if bin_blob is None:
+        return False
+
+    animations = gltf_json.get("animations") or []
+    accessors = gltf_json.get("accessors") or []
+    buffer_views = gltf_json.get("bufferViews") or []
+    buffers = gltf_json.get("buffers") or []
+    if not animations or not accessors or not buffer_views or not buffers:
+        return False
+    if buffers[0].get("uri") is not None:
+        return False
+
+    # Count accessor references across all animation samplers so any shared output accessor can be cloned safely
+    acc_ref_count: dict[int, int] = {}
+    for anim in animations:
+        for samp in anim.get("samplers") or []:
+            for key in ("input", "output"):
+                idx = samp.get(key)
+                if isinstance(idx, int):
+                    acc_ref_count[idx] = acc_ref_count.get(idx, 0) + 1
+
+    bin_buf = bytearray(bin_blob)
+    any_modified = False
+    processed_acc: set[int] = set()
+
+    for anim in animations:
+        samplers = anim.get("samplers") or []
+        for ch in anim.get("channels") or []:
+            target = ch.get("target") or {}
+            if target.get("path") != "rotation":
+                continue
+            s_idx = ch.get("sampler")
+            if not isinstance(s_idx, int) or not (0 <= s_idx < len(samplers)):
+                continue
+            samp = samplers[s_idx]
+            if samp.get("interpolation", "LINEAR") != "LINEAR":
+                continue
+            acc_idx = samp.get("output")
+            if not isinstance(acc_idx, int) or not (0 <= acc_idx < len(accessors)):
+                continue
+            if acc_idx in processed_acc:
+                continue
+
+            acc = accessors[acc_idx]
+            if int(acc.get("componentType", 0)) != 5126 or acc.get("type") != "VEC4":
+                continue
+            count = int(acc.get("count", 0))
+            if count < 2:
+                continue
+            bv_idx = acc.get("bufferView")
+            if not isinstance(bv_idx, int) or not (0 <= bv_idx < len(buffer_views)):
+                continue
+            bv = buffer_views[bv_idx]
+            if int(bv.get("buffer", 0)) != 0:
+                continue
+
+            elem_size = 16  # 4 * float32
+            stride = int(bv.get("byteStride") or elem_size)
+            if stride < elem_size:
+                continue
+            base_offset = int(bv.get("byteOffset", 0)) + int(acc.get("byteOffset", 0))
+            if base_offset + (count - 1) * stride + elem_size > len(bin_buf):
+                continue
+
+            # If this output accessor is shared by multiple samplers, clone its data before mutating
+            if acc_ref_count.get(acc_idx, 0) > 1:
+                pad_len = (-len(bin_buf)) % 4
+                if pad_len:
+                    bin_buf.extend(b"\x00" * pad_len)
+                new_bv_offset = len(bin_buf)
+                cloned = bytearray(count * elem_size)
+                for k in range(count):
+                    vals = struct.unpack_from("<4f", bin_buf, base_offset + k * stride)
+                    struct.pack_into("<4f", cloned, k * elem_size, *vals)
+                bin_buf.extend(cloned)
+                new_bv_idx = len(buffer_views)
+                buffer_views.append(
+                    {"buffer": 0, "byteOffset": new_bv_offset, "byteLength": len(cloned)}
+                )
+                new_acc = copy.deepcopy(acc)
+                new_acc["bufferView"] = new_bv_idx
+                new_acc.pop("byteOffset", None)
+                new_acc_idx = len(accessors)
+                accessors.append(new_acc)
+                samp["output"] = new_acc_idx
+                acc_ref_count[acc_idx] -= 1
+                acc_ref_count[new_acc_idx] = 1
+                acc = new_acc
+                acc_idx = new_acc_idx
+                base_offset = new_bv_offset
+                stride = elem_size
+
+            processed_acc.add(acc_idx)
+            acc_modified = False
+            prev = struct.unpack_from("<4f", bin_buf, base_offset)
+            for k in range(1, count):
+                off = base_offset + k * stride
+                cur = struct.unpack_from("<4f", bin_buf, off)
+                dot = prev[0] * cur[0] + prev[1] * cur[1] + prev[2] * cur[2] + prev[3] * cur[3]
+                if dot < 0.0:
+                    cur = (-cur[0], -cur[1], -cur[2], -cur[3])
+                    struct.pack_into("<4f", bin_buf, off, *cur)
+                    acc_modified = True
+                    any_modified = True
+                prev = cur
+
+            if acc_modified:
+                if "min" in acc or "max" in acc:
+                    mins = [float("inf")] * 4
+                    maxs = [float("-inf")] * 4
+                    for k in range(count):
+                        q = struct.unpack_from("<4f", bin_buf, base_offset + k * stride)
+                        for c in range(4):
+                            if q[c] < mins[c]:
+                                mins[c] = float(q[c])
+                            if q[c] > maxs[c]:
+                                maxs[c] = float(q[c])
+                    if "min" in acc:
+                        acc["min"] = mins
+                    if "max" in acc:
+                        acc["max"] = maxs
+
+    if not any_modified:
+        return False
+
+    bin_pad = (-len(bin_buf)) % 4
+    if bin_pad:
+        bin_buf.extend(b"\x00" * bin_pad)
+    buffers[0]["byteLength"] = len(bin_buf)
+
+    json_bytes = json.dumps(gltf_json, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    json_pad = (-len(json_bytes)) % 4
+    json_padded = json_bytes + (b" " * json_pad)
+
+    chunks = struct.pack("<II", len(json_padded), chunk_json) + json_padded
+    chunks += struct.pack("<II", len(bin_buf), chunk_bin) + bytes(bin_buf)
+    for c_type, payload in extra_chunks:
+        c_pad = (-len(payload)) % 4
+        padded = payload + (b"\x00" * c_pad)
+        chunks += struct.pack("<II", len(padded), c_type) + padded
+
+    total_len = 12 + len(chunks)
+    out_path.write_bytes(struct.pack("<III", glb_magic, 2, total_len) + chunks)
+    return True
+
+
 def export_glb(
     filepath: str | Path,
     objects: list[bpy.types.Object] | None = None,
     rigged: bool | None = None,
+    export_animations: bool = False,
+    animation_mode: str = "ACTIONS",
 ) -> None:
     """Export scene or specified objects as Raylib-compatible GLB in Blender 5.3."""
     out_path = Path(filepath)
@@ -473,6 +659,18 @@ def export_glb(
             for m in o.modifiers
         )
 
+    if export_animations:
+        for obj in export_objs:
+            ad = getattr(obj, "animation_data", None)
+            if ad is None:
+                continue
+            if ad.action is not None:
+                ad.action.use_fake_user = True
+            for track in getattr(ad, "nla_tracks", ()):
+                for strip in getattr(track, "strips", ()):
+                    if strip.action is not None:
+                        strip.action.use_fake_user = True
+
     common_kwargs: dict[str, Any] = {
         "filepath": str(out_path),
         "use_selection": use_sel,
@@ -490,10 +688,28 @@ def export_glb(
         "export_normals": True,
         "export_materials": "EXPORT",
         "export_morph": False,
-        "export_animations": False,
+        "export_animations": bool(export_animations),
         "export_cameras": False,
         "export_lights": False,
     }
+
+    if export_animations:
+        common_kwargs.update(
+            {
+                "export_animation_mode": str(animation_mode),
+                "export_frame_range": False,
+                "export_anim_slide_to_zero": True,
+                "export_force_sampling": True,
+                "export_frame_step": 1,
+                "export_sampling_interpolation_fallback": "LINEAR",
+                "export_reset_pose_bones": True,
+                "export_rest_position_armature": True,
+                "export_optimize_animation_size": True,
+                "export_optimize_animation_keep_anim_armature": True,
+            }
+        )
+        if animation_mode == "ACTIONS":
+            common_kwargs["export_anim_single_armature"] = True
 
     if rigged:
         common_kwargs.update(
@@ -517,6 +733,8 @@ def export_glb(
         )
 
     bpy.ops.export_scene.gltf(**common_kwargs)
+    if export_animations:
+        _fix_glb_quaternion_continuity(out_path)
 
 
 def main(argv: list[str] | None = None) -> int:

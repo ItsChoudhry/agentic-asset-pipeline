@@ -1054,6 +1054,428 @@ def build_2d_fixtures() -> dict[str, Path]:
     return written
 
 
+def _unpack_glb(glb_bytes: bytes) -> tuple[dict[str, Any], bytes]:
+    c0_len, _c0_type = struct.unpack("<II", glb_bytes[12:20])
+    gltf = json.loads(glb_bytes[20 : 20 + c0_len].decode("utf-8"))
+    bin_blob = b""
+    offset = 20 + c0_len
+    if offset + 8 <= len(glb_bytes):
+        b_len, b_type = struct.unpack("<II", glb_bytes[offset : offset + 8])
+        if b_type == CHUNK_BIN:
+            bin_blob = glb_bytes[offset + 8 : offset + 8 + b_len]
+    return gltf, bin_blob
+
+
+def add_animations_to_glb(
+    base_glb_bytes: bytes,
+    animations_spec: list[dict[str, Any]],
+    reverse_two_bone_skin_order: bool = False,
+) -> bytes:
+    """Inject glTF 2.0 animations into a rigged/static GLB byte payload."""
+    gltf, bin_blob = _unpack_glb(base_glb_bytes)
+    buf = bytearray(bin_blob)
+    buffer_views: list[dict[str, Any]] = list(gltf.get("bufferViews") or [])
+    accessors: list[dict[str, Any]] = list(gltf.get("accessors") or [])
+    nodes: list[dict[str, Any]] = gltf.get("nodes") or []
+    skins: list[dict[str, Any]] = gltf.get("skins") or []
+
+    def append_bytes(data: bytes) -> int:
+        while len(buf) % 4 != 0:
+            buf.append(0)
+        offset = len(buf)
+        buf.extend(data)
+        buffer_views.append({"buffer": 0, "byteOffset": offset, "byteLength": len(data)})
+        return len(buffer_views) - 1
+
+    if reverse_two_bone_skin_order and len(skins) == 1:
+        skin0 = skins[0]
+        orig_joints = list(skin0.get("joints") or [])
+        if len(orig_joints) == 2:
+            skin0["joints"] = [orig_joints[1], orig_joints[0]]
+            # Swap the two 4x4 IBMs so RIG_IBM_FINITE_AND_MATCH stays valid
+            ibm_acc = accessors[skin0["inverseBindMatrices"]]
+            ibm_bv = buffer_views[ibm_acc["bufferView"]]
+            ibm_off = int(ibm_bv.get("byteOffset", 0)) + int(ibm_acc.get("byteOffset", 0))
+            m0 = bytes(buf[ibm_off : ibm_off + 64])
+            m1 = bytes(buf[ibm_off + 64 : ibm_off + 128])
+            buf[ibm_off : ibm_off + 64] = m1
+            buf[ibm_off + 64 : ibm_off + 128] = m0
+            # Remap JOINTS_0 indices (0 <-> 1) in all primitives so weights/joints match swapped skin
+            for mesh in gltf.get("meshes") or []:
+                for prim in mesh.get("primitives") or []:
+                    j_idx = (prim.get("attributes") or {}).get("JOINTS_0")
+                    if isinstance(j_idx, int):
+                        j_acc = accessors[j_idx]
+                        j_bv = buffer_views[j_acc["bufferView"]]
+                        j_off = int(j_bv.get("byteOffset", 0)) + int(j_acc.get("byteOffset", 0))
+                        j_cnt = int(j_acc["count"])
+                        for vi in range(j_cnt):
+                            for slot_i in range(4):
+                                cur_v = buf[j_off + vi * 4 + slot_i]
+                                if cur_v in (0, 1):
+                                    buf[j_off + vi * 4 + slot_i] = 1 - cur_v
+
+    joint_name_to_node: dict[str, int] = {}
+    if skins:
+        for ji in skins[0].get("joints") or []:
+            nname = nodes[int(ji)].get("name")
+            if isinstance(nname, str):
+                joint_name_to_node[nname] = int(ji)
+    all_name_to_node: dict[str, int] = {
+        str(n.get("name")): idx for idx, n in enumerate(nodes) if n.get("name")
+    }
+
+    gltf_anims: list[dict[str, Any]] = []
+    for a_spec in animations_spec:
+        samplers_out: list[dict[str, Any]] = []
+        channels_out: list[dict[str, Any]] = []
+        for ch_spec in a_spec["channels"]:
+            times: list[float] = [float(t) for t in ch_spec["times"]]
+            in_bv = append_bytes(b"".join(struct.pack("<f", t) for t in times))
+            in_acc = len(accessors)
+            accessors.append(
+                {
+                    "bufferView": in_bv,
+                    "componentType": FLOAT,
+                    "count": len(times),
+                    "type": "SCALAR",
+                    "min": [min(times)],
+                    "max": [max(times)],
+                }
+            )
+
+            path = str(ch_spec["path"])
+            values = ch_spec["values"]
+            if path == "rotation":
+                out_bv = append_bytes(b"".join(struct.pack("<4f", *(float(x) for x in v)) for v in values))
+                out_type = "VEC4"
+            else:
+                out_bv = append_bytes(b"".join(struct.pack("<3f", *(float(x) for x in v)) for v in values))
+                out_type = "VEC3"
+            out_acc = len(accessors)
+            accessors.append(
+                {
+                    "bufferView": out_bv,
+                    "componentType": FLOAT,
+                    "count": len(values),
+                    "type": out_type,
+                }
+            )
+
+            s_idx = len(samplers_out)
+            samplers_out.append(
+                {
+                    "input": in_acc,
+                    "output": out_acc,
+                    "interpolation": str(ch_spec.get("interpolation", "LINEAR")),
+                }
+            )
+
+            target_ref = ch_spec["target"]
+            if isinstance(target_ref, int):
+                t_node = target_ref
+            elif target_ref in joint_name_to_node:
+                t_node = joint_name_to_node[target_ref]
+            else:
+                t_node = all_name_to_node[str(target_ref)]
+
+            channels_out.append(
+                {
+                    "sampler": s_idx,
+                    "target": {"node": t_node, "path": path},
+                }
+            )
+
+        anim_obj: dict[str, Any] = {
+            "name": a_spec["name"],
+            "channels": channels_out,
+            "samplers": samplers_out,
+        }
+        if "extras" in a_spec:
+            anim_obj["extras"] = a_spec["extras"]
+        gltf_anims.append(anim_obj)
+
+    while len(buf) % 4 != 0:
+        buf.append(0)
+
+    gltf["accessors"] = accessors
+    gltf["bufferViews"] = buffer_views
+    gltf["buffers"] = [{"byteLength": len(buf)}]
+    gltf["animations"] = gltf_anims
+    return pack_glb(gltf, bytes(buf))
+
+
+def build_anim_fixtures() -> dict[str, Path]:
+    written: dict[str, Path] = {}
+
+    def save(name: str, data: bytes) -> None:
+        p = OUT_DIR / name
+        p.write_bytes(data)
+        written[name] = p
+
+    def quat_x(deg: float) -> tuple[float, float, float, float]:
+        r = math.radians(deg) * 0.5
+        return (math.sin(r), 0.0, 0.0, math.cos(r))
+
+    # Base 2-bone valid prop rig
+    pos, norm, uv, idx = box_geometry(0.35, 0.0, 0.8, 0.35)
+    two_bones: list[tuple[str, int | None, tuple[float, float, float]]] = [
+        ("root", None, (0.0, 0.0, 0.0)),
+        ("body", 0, (0.0, 0.4, 0.0)),
+    ]
+    two_j = [(1, 0, 0, 0) for _ in pos]
+    two_w = [(1.0, 0.0, 0.0, 0.0) for _ in pos]
+    base_two_glb = build_rigged_socketed_glb(
+        pos, norm, uv, idx, bones=two_bones, joints_per_vertex=two_j, weights_per_vertex=two_w, seed=300
+    )
+
+    good_rig_glb = (OUT_DIR / "good_rigged_char.glb").read_bytes()
+    good_chest_glb = (OUT_DIR / "good_hinged_chest.glb").read_bytes()
+
+    # 1. good_anim_rig.glb (valid looping humanoid_core rig animation)
+    save(
+        "good_anim_rig.glb",
+        add_animations_to_glb(
+            good_rig_glb,
+            [
+                {
+                    "name": "idle_breathe",
+                    "extras": {"fps": 30, "frame_count": 31, "loop": True, "root_motion": False, "events": []},
+                    "channels": [
+                        {
+                            "target": "hips",
+                            "path": "rotation",
+                            "times": [0.0, 0.5, 1.0],
+                            "values": [(0.0, 0.0, 0.0, 1.0), quat_x(3.0), (0.0, 0.0, 0.0, 1.0)],
+                        },
+                        {
+                            "target": "chest",
+                            "path": "rotation",
+                            "times": [0.0, 0.5, 1.0],
+                            "values": [(0.0, 0.0, 0.0, 1.0), quat_x(-4.0), (0.0, 0.0, 0.0, 1.0)],
+                        },
+                    ],
+                }
+            ],
+        ),
+    )
+
+    # 2. good_anim_chest.glb (valid one-shot articulated_rigid lid open)
+    save(
+        "good_anim_chest.glb",
+        add_animations_to_glb(
+            good_chest_glb,
+            [
+                {
+                    "name": "open",
+                    "extras": {
+                        "fps": 30,
+                        "frame_count": 25,
+                        "loop": False,
+                        "root_motion": False,
+                        "events": [{"name": "chest_opened", "t_norm": 0.75}],
+                    },
+                    "channels": [
+                        {
+                            "target": "lid",
+                            "path": "rotation",
+                            "times": [0.0, 0.4, 0.8],
+                            "values": [(0.0, 0.0, 0.0, 1.0), quat_x(-30.0), quat_x(-45.0)],
+                        }
+                    ],
+                }
+            ],
+        ),
+    )
+
+    # 3. bad_anim_long_name.glb (>31 byte clip name)
+    save(
+        "bad_anim_long_name.glb",
+        add_animations_to_glb(
+            base_two_glb,
+            [
+                {
+                    "name": "this_clip_name_is_definitely_longer_than_31_bytes",
+                    "extras": {"fps": 30, "frame_count": 16, "loop": False, "root_motion": False, "events": []},
+                    "channels": [
+                        {
+                            "target": "body",
+                            "path": "rotation",
+                            "times": [0.0, 0.5],
+                            "values": [(0.0, 0.0, 0.0, 1.0), quat_x(10.0)],
+                        }
+                    ],
+                }
+            ],
+        ),
+    )
+
+    # 4. bad_anim_non_skin_target.glb (channel targeting non-skin Mesh node)
+    save(
+        "bad_anim_non_skin_target.glb",
+        add_animations_to_glb(
+            base_two_glb,
+            [
+                {
+                    "name": "bad_target",
+                    "extras": {"fps": 30, "frame_count": 16, "loop": False, "root_motion": False, "events": []},
+                    "channels": [
+                        {
+                            "target": "Mesh",
+                            "path": "rotation",
+                            "times": [0.0, 0.5],
+                            "values": [(0.0, 0.0, 0.0, 1.0), quat_x(10.0)],
+                        }
+                    ],
+                }
+            ],
+        ),
+    )
+
+    # 5. bad_anim_cubicspline.glb (disallowed CUBICSPLINE sampler)
+    save(
+        "bad_anim_cubicspline.glb",
+        add_animations_to_glb(
+            base_two_glb,
+            [
+                {
+                    "name": "cubic_clip",
+                    "extras": {"fps": 30, "frame_count": 16, "loop": False, "root_motion": False, "events": []},
+                    "channels": [
+                        {
+                            "target": "body",
+                            "path": "rotation",
+                            "interpolation": "CUBICSPLINE",
+                            "times": [0.0, 0.5],
+                            "values": [
+                                (0.0, 0.0, 0.0, 0.0),
+                                (0.0, 0.0, 0.0, 1.0),
+                                (0.0, 0.0, 0.0, 0.0),
+                                (0.0, 0.0, 0.0, 0.0),
+                                quat_x(15.0),
+                                (0.0, 0.0, 0.0, 0.0),
+                            ],
+                        }
+                    ],
+                }
+            ],
+        ),
+    )
+
+    # 6. bad_anim_non_unit_quat.glb (non-unit quaternion norm = 2.0)
+    save(
+        "bad_anim_non_unit_quat.glb",
+        add_animations_to_glb(
+            base_two_glb,
+            [
+                {
+                    "name": "bad_quat",
+                    "extras": {"fps": 30, "frame_count": 16, "loop": False, "root_motion": False, "events": []},
+                    "channels": [
+                        {
+                            "target": "body",
+                            "path": "rotation",
+                            "times": [0.0, 0.5],
+                            "values": [(0.0, 0.0, 0.0, 1.0), (0.0, 0.0, 0.0, 2.0)],
+                        }
+                    ],
+                }
+            ],
+        ),
+    )
+
+    # 7. bad_anim_bone_scale.glb (animated non-unit bone scale)
+    save(
+        "bad_anim_bone_scale.glb",
+        add_animations_to_glb(
+            base_two_glb,
+            [
+                {
+                    "name": "bad_scale",
+                    "extras": {"fps": 30, "frame_count": 16, "loop": False, "root_motion": False, "events": []},
+                    "channels": [
+                        {
+                            "target": "body",
+                            "path": "scale",
+                            "times": [0.0, 0.5],
+                            "values": [(1.0, 1.0, 1.0), (1.5, 1.5, 1.5)],
+                        }
+                    ],
+                }
+            ],
+        ),
+    )
+
+    # 8. bad_anim_broken_loop.glb (loop=true with 45 deg start/end seam break)
+    save(
+        "bad_anim_broken_loop.glb",
+        add_animations_to_glb(
+            base_two_glb,
+            [
+                {
+                    "name": "broken_loop",
+                    "extras": {"fps": 30, "frame_count": 31, "loop": True, "root_motion": False, "events": []},
+                    "channels": [
+                        {
+                            "target": "body",
+                            "path": "rotation",
+                            "times": [0.0, 0.5, 1.0],
+                            "values": [(0.0, 0.0, 0.0, 1.0), quat_x(20.0), quat_x(45.0)],
+                        }
+                    ],
+                }
+            ],
+        ),
+    )
+
+    # 9. bad_anim_unsorted_joints.glb (skins[0].joints child placed before parent)
+    save(
+        "bad_anim_unsorted_joints.glb",
+        add_animations_to_glb(
+            base_two_glb,
+            [
+                {
+                    "name": "unsorted_rig",
+                    "extras": {"fps": 30, "frame_count": 16, "loop": False, "root_motion": False, "events": []},
+                    "channels": [
+                        {
+                            "target": "body",
+                            "path": "rotation",
+                            "times": [0.0, 0.5],
+                            "values": [(0.0, 0.0, 0.0, 1.0), quat_x(10.0)],
+                        }
+                    ],
+                }
+            ],
+            reverse_two_bone_skin_order=True,
+        ),
+    )
+
+    # 10. bad_anim_floor_penetration.glb (valid glTF, dips hips -0.5m below y=0 in Blender depsgraph)
+    save(
+        "bad_anim_floor_penetration.glb",
+        add_animations_to_glb(
+            good_rig_glb,
+            [
+                {
+                    "name": "floor_dip",
+                    "extras": {"fps": 30, "frame_count": 31, "loop": True, "root_motion": False, "events": []},
+                    "channels": [
+                        {
+                            "target": "hips",
+                            "path": "translation",
+                            "times": [0.0, 0.5, 1.0],
+                            "values": [(0.0, 0.92, 0.0), (0.0, 0.42, 0.0), (0.0, 0.92, 0.0)],
+                        }
+                    ],
+                }
+            ],
+        ),
+    )
+
+    return written
+
+
 def build_calibration_sheets() -> dict[str, Path]:
     CAL_DIR.mkdir(parents=True, exist_ok=True)
     written: dict[str, Path] = {}
@@ -1127,9 +1549,13 @@ def build_calibration_sheets() -> dict[str, Path]:
 def main() -> None:
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     written_3d = build_3d_fixtures()
+    written_anim = build_anim_fixtures()
     written_2d = build_2d_fixtures()
     written_cal = build_calibration_sheets()
-    print(f"Generated {len(written_3d)} 3D fixtures, {len(written_2d)} 2D fixtures, {len(written_cal)} calibration sheets in {OUT_DIR}")
+    print(
+        f"Generated {len(written_3d)} 3D fixtures, {len(written_anim)} animated fixtures, "
+        f"{len(written_2d)} 2D fixtures, {len(written_cal)} calibration sheets in {OUT_DIR}"
+    )
 
 
 if __name__ == "__main__":

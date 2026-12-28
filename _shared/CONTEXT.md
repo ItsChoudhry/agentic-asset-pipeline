@@ -11,8 +11,9 @@ Stable cross-pipeline L3 references. Load only the specific profile, spec, rubri
 
 - [3d-raylib-rules.md](specs/3d-raylib-rules.md) — Coordinate system (`+Y` up, `+Z` forward, meters), GLB/cgltf constraints, and all 15 base 3D/GLTF rule IDs.
 - [3d-rig-socket-rules.md](specs/3d-rig-socket-rules.md) — Rigging, vertex-wind, and socket constraints, archetypes, socket taxonomy, mating math, and 13 `RIG_*` / `SOCKET_*` rule IDs.
+- [3d-anim-rules.md](specs/3d-anim-rules.md) — Raylib 5.5/6.0-dev glTF animation constraints, Blender 5.3 Slotted Actions & export flags, 7 `ANIM_*` rule IDs, Pose DSL, and scene choreography contracts.
 - [2d-raylib-rules.md](specs/2d-raylib-rules.md) — PNG color modes, POT/dimensions, alpha fringe, content coverage, and all 4 2D rule IDs.
-- [manifest-contract.md](specs/manifest-contract.md) — C++/Raylib consumption contract for `exports/<profile>/<id>/manifest.json` and `extensions` (`rig`, `sockets`).
+- [manifest-contract.md](specs/manifest-contract.md) — C++/Raylib consumption contract for `exports/<profile>/<id>/manifest.json` and `extensions` (`rig`, `animations`, `sockets`).
 
 ## Evaluation & Iteration (`evals/`)
 
@@ -22,5 +23,7 @@ Stable cross-pipeline L3 references. Load only the specific profile, spec, rubri
 
 ## Schemas (`schemas/`)
 
-- [asset-manifest.schema.json](schemas/asset-manifest.schema.json) — JSON Schema Draft 2020-12 for `manifest.json` (`1.0.0`).
-- [eval-metrics.schema.json](schemas/eval-metrics.schema.json) — JSON Schema Draft 2020-12 for deterministic validator outputs (`3d`, `2d`, `gltf`).
+- [asset-manifest.schema.json](schemas/asset-manifest.schema.json) — JSON Schema Draft 2020-12 for `manifest.json` (`1.0.0`, including `extensions.animations[]`).
+- [eval-metrics.schema.json](schemas/eval-metrics.schema.json) — JSON Schema Draft 2020-12 for deterministic validator outputs (`3d`, `2d`, `gltf`, `clip_count`, `extensions_preview.animations`).
+- [motion-plan.schema.json](schemas/motion-plan.schema.json) — JSON Schema Draft 2020-12 for Pose & Clip DSL (`motion_plan.json`).
+- [scene-manifest.schema.json](schemas/scene-manifest.schema.json) — JSON Schema Draft 2020-12 for multi-asset choreographed scenes (`scene_manifest.json`).

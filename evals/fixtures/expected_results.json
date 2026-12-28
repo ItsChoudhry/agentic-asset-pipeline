@@ -227,5 +227,80 @@
       "expected_pass": false,
       "expected_failed_rules": ["IMG_CONTENT_COVERAGE"]
     }
+  },
+  "anim_fixtures": {
+    "good_anim_rig.glb": {
+      "kind": "3d",
+      "category": "character",
+      "profile": "default-lowpoly",
+      "rig_archetype": "humanoid_core",
+      "expected_pass": true,
+      "expected_failed_rules": []
+    },
+    "good_anim_chest.glb": {
+      "kind": "3d",
+      "category": "prop",
+      "profile": "default-lowpoly",
+      "rig_archetype": "articulated_rigid",
+      "expected_pass": true,
+      "expected_failed_rules": []
+    },
+    "bad_anim_long_name.glb": {
+      "kind": "3d",
+      "category": "prop",
+      "profile": "default-lowpoly",
+      "expected_pass": false,
+      "expected_failed_rules": ["ANIM_CLIPS_VALID"]
+    },
+    "bad_anim_non_skin_target.glb": {
+      "kind": "3d",
+      "category": "prop",
+      "profile": "default-lowpoly",
+      "expected_pass": false,
+      "expected_failed_rules": ["ANIM_TARGETS_VALID"]
+    },
+    "bad_anim_cubicspline.glb": {
+      "kind": "3d",
+      "category": "prop",
+      "profile": "default-lowpoly",
+      "expected_pass": false,
+      "expected_failed_rules": ["ANIM_SAMPLERS_CLEAN"]
+    },
+    "bad_anim_non_unit_quat.glb": {
+      "kind": "3d",
+      "category": "prop",
+      "profile": "default-lowpoly",
+      "expected_pass": false,
+      "expected_failed_rules": ["ANIM_SAMPLERS_CLEAN"]
+    },
+    "bad_anim_bone_scale.glb": {
+      "kind": "3d",
+      "category": "prop",
+      "profile": "default-lowpoly",
+      "expected_pass": false,
+      "expected_failed_rules": ["ANIM_BONE_SCALE_CLEAN"]
+    },
+    "bad_anim_broken_loop.glb": {
+      "kind": "3d",
+      "category": "prop",
+      "profile": "default-lowpoly",
+      "expected_pass": false,
+      "expected_failed_rules": ["ANIM_LOOP_CONTINUITY"]
+    },
+    "bad_anim_unsorted_joints.glb": {
+      "kind": "3d",
+      "category": "prop",
+      "profile": "default-lowpoly",
+      "expected_pass": false,
+      "expected_failed_rules": ["RIG_HIERARCHY_VALID", "ANIM_TARGETS_VALID"]
+    },
+    "bad_anim_floor_penetration.glb": {
+      "kind": "3d",
+      "category": "character",
+      "profile": "default-lowpoly",
+      "rig_archetype": "humanoid_core",
+      "expected_pass": false,
+      "expected_failed_rules": ["ANIM_FLOOR_CONTACT_SANITY"]
+    }
   }
 }
