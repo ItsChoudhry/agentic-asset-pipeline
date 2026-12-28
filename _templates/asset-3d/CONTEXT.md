@@ -8,6 +8,10 @@ pack: ""
 status: briefed
 pivot: bottom-center
 target_dimensions_m: [1.0, 1.0, 1.0]
+rig_archetype: none
+rest_pose: a_pose
+secondary_chains: []
+sockets: []
 ---
 
 # {id}

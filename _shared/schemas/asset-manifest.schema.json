@@ -127,10 +127,126 @@
       "additionalProperties": true,
       "required": ["rig", "animations", "lods", "sockets"],
       "properties": {
-        "rig": { "type": ["object", "null"] },
+        "rig": {
+          "type": ["object", "null"],
+          "additionalProperties": true,
+          "required": ["archetype", "bone_count", "root_bone", "bones"],
+          "properties": {
+            "archetype": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9_]*$"
+            },
+            "rest_pose": {
+              "type": "string",
+              "minLength": 1
+            },
+            "bone_count": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "max_influences_per_vertex": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4
+            },
+            "root_bone": {
+              "type": ["string", "null"]
+            },
+            "secondary_chains": {
+              "type": "array",
+              "items": { "type": "string" }
+            },
+            "foliage_mode": {
+              "type": ["string", "null"]
+            },
+            "bake_socket_bones": {
+              "type": "boolean"
+            },
+            "bones": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": true,
+                "required": ["name", "index", "parent", "head_yup", "tail_yup"],
+                "properties": {
+                  "name": { "type": "string", "minLength": 1 },
+                  "index": { "type": "integer", "minimum": 0 },
+                  "parent": { "type": ["string", "null"] },
+                  "head_yup": { "$ref": "#/$defs/vec3" },
+                  "tail_yup": { "$ref": "#/$defs/vec3" }
+                }
+              }
+            }
+          }
+        },
         "animations": { "type": "array", "items": { "type": "object" } },
         "lods": { "type": "array", "items": { "type": "object" } },
-        "sockets": { "type": "array", "items": { "type": "object" } }
+        "sockets": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": true,
+            "required": [
+              "name",
+              "gltf_node",
+              "type",
+              "mate_mode",
+              "parent_bone",
+              "model_bind"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9_]*$"
+              },
+              "gltf_node": {
+                "type": ["string", "null"]
+              },
+              "type": {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9_]*$"
+              },
+              "mate_mode": {
+                "type": "string",
+                "enum": ["aligned", "opposing"]
+              },
+              "handedness": {
+                "type": ["string", "null"],
+                "enum": ["right", "left", "none", null]
+              },
+              "parent_bone": {
+                "type": ["string", "null"]
+              },
+              "model_bind": {
+                "$ref": "#/$defs/socketTransform"
+              },
+              "bone_local": {
+                "anyOf": [
+                  { "$ref": "#/$defs/socketTransform" },
+                  { "type": "null" }
+                ]
+              },
+              "accepts": {
+                "type": "array",
+                "items": { "type": "string" }
+              },
+              "provides": {
+                "type": "array",
+                "items": { "type": "string" }
+              },
+              "snap_group": {
+                "type": ["string", "null"]
+              },
+              "snap_roll_step_deg": {
+                "type": ["number", "null"]
+              },
+              "tags": {
+                "type": "array",
+                "items": { "type": "string" }
+              }
+            }
+          }
+        }
       }
     }
   },
@@ -185,6 +301,22 @@
       "minItems": 3,
       "maxItems": 3,
       "items": { "type": "number" }
+    },
+    "vec4": {
+      "type": "array",
+      "minItems": 4,
+      "maxItems": 4,
+      "items": { "type": "number" }
+    },
+    "socketTransform": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["position", "rotation_quat", "scale"],
+      "properties": {
+        "position": { "$ref": "#/$defs/vec3" },
+        "rotation_quat": { "$ref": "#/$defs/vec4" },
+        "scale": { "$ref": "#/$defs/vec3" }
+      }
     }
   }
 }

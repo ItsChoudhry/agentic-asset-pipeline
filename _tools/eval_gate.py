@@ -15,6 +15,19 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 
+GEN_OWNED_RULES = {
+    "MESH_NON_EMPTY",
+    "RIG_SINGLE_SKIN",
+    "RIG_BONE_BUDGET",
+    "RIG_BONE_NAMES_RAYLIB",
+    "RIG_ALL_PRIMITIVES_SKINNED",
+    "RIG_HIERARCHY_VALID",
+    "SOCKET_SPEC_COMPLETE",
+    "SOCKET_PARENT_EXISTS",
+    "SOCKET_BOUNDS_SANITY",
+}
+
+
 def repo_root() -> Path:
     return Path(__file__).resolve().parent.parent
 
@@ -177,7 +190,7 @@ def main(argv: list[str] | None = None) -> int:
     else:
         verdict = "fail"
         if not deterministic_pass:
-            if "MESH_NON_EMPTY" in failed_rules:
+            if any(rule in GEN_OWNED_RULES for rule in failed_rules):
                 route_on_fail = "02_generate"
             else:
                 route_on_fail = "03_normalize" if kind == "3d" else "03_process"

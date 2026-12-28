@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Deterministic 3D Raylib validator (GLB container + Blender mesh/material/texture checks)."""
+"""Deterministic 3D Raylib validator (GLB container, rig, socket, mesh, material, texture checks)."""
 
 from __future__ import annotations
 
 import argparse
 import json
 import math
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -19,7 +20,10 @@ sys.path.insert(0, str(BLENDER_DIR))
 sys.path.insert(0, str(TOOLS_DIR))
 
 import kit  # noqa: E402
+import socket_helpers  # noqa: E402
 import validate_gltf  # noqa: E402
+
+_SOCKET_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_]*$")
 
 
 def _make_check(
@@ -47,12 +51,31 @@ def _material_uses_image(mat: bpy.types.Material | None) -> bool:
     return False
 
 
+def _is_identity_mat4(mat: Any, tol: float = 1e-4) -> bool:
+    return all(
+        abs(float(mat[r][c]) - (1.0 if r == c else 0.0)) <= tol
+        for r in range(4)
+        for c in range(4)
+    )
+
+
 def _gltf_node_unapplied_transforms(gltf_json: dict[str, Any] | None) -> list[str]:
     if not gltf_json:
         return []
+    exempt_indices: set[int] = set()
+    for skin in gltf_json.get("skins") or []:
+        for j in skin.get("joints") or []:
+            exempt_indices.add(int(j))
+    nodes = gltf_json.get("nodes") or []
+    for idx, node in enumerate(nodes):
+        if str(node.get("name", "")).startswith("socket_"):
+            exempt_indices.add(idx)
+
     issues: list[str] = []
     identity_mat = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
-    for idx, node in enumerate(gltf_json.get("nodes") or []):
+    for idx, node in enumerate(nodes):
+        if idx in exempt_indices:
+            continue
         name = node.get("name", f"node[{idx}]")
         if "translation" in node:
             t = node["translation"]
@@ -64,7 +87,6 @@ def _gltf_node_unapplied_transforms(gltf_json: dict[str, Any] | None) -> list[st
                 issues.append(f"{name}.scale={s}")
         if "rotation" in node:
             r = node["rotation"]
-            # Identity quaternion is [0, 0, 0, 1] (or [0, 0, 0, -1])
             if (
                 abs(float(r[0])) > 1e-4
                 or abs(float(r[1])) > 1e-4
@@ -79,6 +101,19 @@ def _gltf_node_unapplied_transforms(gltf_json: dict[str, Any] | None) -> list[st
     return issues
 
 
+def _as_str_list(raw: Any) -> list[str]:
+    if raw is None:
+        return []
+    if isinstance(raw, list):
+        return [str(x).strip() for x in raw if str(x).strip()]
+    if isinstance(raw, str):
+        val = raw.strip()
+        if not val or val.lower() in ("none", "null", "[]"):
+            return []
+        return [s.strip() for s in val.split(",") if s.strip()]
+    return []
+
+
 def _write_metrics(out_path: Path | None, metrics: dict[str, Any]) -> None:
     payload = json.dumps(metrics, indent=2)
     if out_path is not None:
@@ -90,7 +125,7 @@ def _write_metrics(out_path: Path | None, metrics: dict[str, Any]) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Validate a normalized .glb asset against 3D Raylib rules."
+        description="Validate a normalized .glb asset against 3D Raylib, rig, and socket rules."
     )
     parser.add_argument("--input", type=Path, required=True, help="Input .glb path")
     parser.add_argument(
@@ -110,6 +145,16 @@ def main(argv: list[str] | None = None) -> int:
         help="Category override (default: from CONTEXT.md or prop)",
     )
     parser.add_argument(
+        "--rig-archetype",
+        default=None,
+        help="Optional rig_archetype override (default: from CONTEXT.md / prompt.md)",
+    )
+    parser.add_argument(
+        "--sockets",
+        default=None,
+        help="Optional comma-separated declared socket names override",
+    )
+    parser.add_argument(
         "--out",
         type=Path,
         default=None,
@@ -127,6 +172,32 @@ def main(argv: list[str] | None = None) -> int:
     profile_name = str(args.profile or context_fm.get("profile") or "default-lowpoly")
     category = str(args.category or context_fm.get("category") or "prop")
     pivot = str(context_fm.get("pivot") or "bottom-center")
+
+    raw_rig_arch = (
+        args.rig_archetype
+        if args.rig_archetype is not None
+        else (context_fm.get("rig_archetype") if "rig_archetype" in context_fm else prompt_fm.get("rig_archetype"))
+    )
+    rig_archetype: str | None = str(raw_rig_arch).strip() if raw_rig_arch is not None else None
+    rest_pose = str(context_fm.get("rest_pose") or prompt_fm.get("rest_pose") or "rest")
+    secondary_chains = _as_str_list(
+        context_fm.get("secondary_chains")
+        if "secondary_chains" in context_fm
+        else prompt_fm.get("secondary_chains")
+    )
+    raw_sockets = (
+        args.sockets
+        if args.sockets is not None
+        else (context_fm.get("sockets") if "sockets" in context_fm else prompt_fm.get("sockets"))
+    )
+    brief_sockets = [
+        s[len("socket_") :] if s.startswith("socket_") else s
+        for s in _as_str_list(raw_sockets)
+    ]
+    foliage_mode_raw = context_fm.get("foliage_mode") or prompt_fm.get("foliage_mode")
+    if foliage_mode_raw is None and rig_archetype in ("foliage_vertex_wind", "foliage_bones"):
+        foliage_mode_raw = rig_archetype
+    foliage_mode: str | None = str(foliage_mode_raw).strip() if foliage_mode_raw else None
 
     # Target dimensions/height: asset CONTEXT.md overrides 01_brief/prompt.md
     if context_fm.get("target_height_m") is not None or context_fm.get("target_dimensions_m") is not None:
@@ -154,6 +225,18 @@ def main(argv: list[str] | None = None) -> int:
     budgets_all = profile.get("budgets_3d", {})
     budget = budgets_all.get(category, budgets_all.get("prop", {}))
     raylib_cfg = profile.get("raylib_gltf", {})
+    rigging_cfg = profile.get("rigging_3d", {})
+    sockets_cfg = profile.get("sockets_3d", {})
+
+    default_foliage_mode = str(rigging_cfg.get("default_foliage_mode", "foliage_vertex_wind")).strip().lower()
+    allowed_foliage_modes = [
+        str(m).strip().lower()
+        for m in rigging_cfg.get("allowed_foliage_modes", ["foliage_vertex_wind", "foliage_bones"])
+    ]
+    if rig_archetype and rig_archetype.lower() == "foliage":
+        rig_archetype = default_foliage_mode
+    if foliage_mode is None and rig_archetype and rig_archetype.lower().startswith("foliage_"):
+        foliage_mode = rig_archetype.lower()
 
     max_triangles = int(budget.get("max_triangles", 1500))
     max_materials = int(budget.get("max_materials", 2))
@@ -162,8 +245,54 @@ def main(argv: list[str] | None = None) -> int:
     dim_tol_pct = float(budget.get("dimension_tolerance_pct", 5.0))
     max_degen_ratio = float(raylib_cfg.get("max_degenerate_face_ratio", 0.005))
 
-    # 1. Run GLB container checks first
-    gltf_checks, gltf_stats, gltf_json = validate_gltf.run_gltf_checks(args.input, profile)
+    socket_bounds_margin_ratio = float(sockets_cfg.get("socket_bounds_margin_ratio", 0.30))
+    max_socket_name_len = int(sockets_cfg.get("max_socket_name_len", 63))
+    raw_bake = (
+        context_fm.get("bake_socket_bones")
+        if "bake_socket_bones" in context_fm
+        else prompt_fm.get("bake_socket_bones")
+    )
+    bake_socket_bones = (
+        bool(raw_bake)
+        if raw_bake is not None
+        else bool(sockets_cfg.get("bake_socket_bones", False))
+    )
+    socket_storage = str(sockets_cfg.get("socket_storage", "manifest_and_gltf_empty"))
+
+    # 1. Run GLB container + RIG_* checks first
+    gltf_checks, gltf_stats, gltf_json = validate_gltf.run_gltf_checks(
+        args.input,
+        profile,
+        category=category,
+        rig_archetype=rig_archetype,
+    )
+    declared_foliage = (
+        foliage_mode.lower()
+        if foliage_mode
+        else (rig_archetype.lower() if (rig_archetype and rig_archetype.lower().startswith("foliage_")) else None)
+    )
+    if declared_foliage is not None and declared_foliage not in allowed_foliage_modes:
+        fol_msg = (
+            f"Foliage mode '{declared_foliage}' is not in "
+            f"profile.rigging_3d.allowed_foliage_modes {allowed_foliage_modes}"
+        )
+        existing_rig_chk = next((c for c in gltf_checks if c["rule_id"] == "RIG_SINGLE_SKIN"), None)
+        if existing_rig_chk is not None:
+            if existing_rig_chk["passed"]:
+                existing_rig_chk["passed"] = False
+                existing_rig_chk["message"] = fol_msg
+                existing_rig_chk["actual"] = declared_foliage
+                existing_rig_chk["limit"] = allowed_foliage_modes
+        else:
+            gltf_checks.append(
+                _make_check(
+                    "RIG_SINGLE_SKIN",
+                    False,
+                    fol_msg,
+                    actual=declared_foliage,
+                    limit=allowed_foliage_modes,
+                )
+            )
     file_bytes = int(gltf_stats.get("file_bytes", 0))
     gltf_binary_ok = next(
         (c["passed"] for c in gltf_checks if c["rule_id"] == "GLTF_VALID_BINARY"), False
@@ -176,6 +305,9 @@ def main(argv: list[str] | None = None) -> int:
         "materials": 0,
         "max_texture_px": 0,
         "file_bytes": file_bytes,
+        "bone_count": 0,
+        "socket_count": 0,
+        "has_vertex_color": False,
         "bounds": {
             "min": [0.0, 0.0, 0.0],
             "max": [0.0, 0.0, 0.0],
@@ -239,11 +371,14 @@ def main(argv: list[str] | None = None) -> int:
     total_tris = 0
     total_verts = 0
     all_finite = True
+    has_vertex_color = False
 
     for obj in meshes:
         mesh = obj.data
         if mesh is None:
             continue
+        if len(getattr(mesh, "color_attributes", [])) > 0:
+            has_vertex_color = True
         total_verts += len(mesh.vertices)
         for v in mesh.vertices:
             if not (math.isfinite(v.co.x) and math.isfinite(v.co.y) and math.isfinite(v.co.z)):
@@ -251,6 +386,13 @@ def main(argv: list[str] | None = None) -> int:
         for poly in mesh.polygons:
             if len(poly.vertices) >= 3:
                 total_tris += len(poly.vertices) - 2
+
+    if not has_vertex_color and gltf_json:
+        for mesh_j in gltf_json.get("meshes") or []:
+            for prim_j in mesh_j.get("primitives") or []:
+                if "COLOR_0" in (prim_j.get("attributes") or {}):
+                    has_vertex_color = True
+                    break
 
     mesh_checks: list[dict[str, Any]] = []
 
@@ -281,16 +423,18 @@ def main(argv: list[str] | None = None) -> int:
     # MESH_TRANSFORMS_APPLIED
     bad_transforms: list[str] = []
     for obj in bpy.context.scene.objects:
+        if obj.type == "EMPTY" and obj.name.startswith("socket_"):
+            # socket_* Empties are exempt from (0,0,0) location/rotation checks;
+            # parent armature world transform is checked on the ARMATURE object itself.
+            continue
+
         if obj.parent is not None:
-            # Check if parent adds non-identity or hierarchy exists
-            pm = obj.parent.matrix_world
-            is_parent_id = all(
-                abs(pm[r][c] - (1.0 if r == c else 0.0)) <= 1e-4
-                for r in range(4)
-                for c in range(4)
-            )
-            if not is_parent_id:
+            if not _is_identity_mat4(obj.parent.matrix_world):
                 bad_transforms.append(f"{obj.name}.parent({obj.parent.name})!=I")
+            if obj.type == "MESH" and obj.parent.type == "ARMATURE":
+                if not _is_identity_mat4(obj.matrix_world):
+                    bad_transforms.append(f"{obj.name}.matrix_world!=I")
+
         loc_err = max(abs(c) for c in obj.location)
         scl_err = max(abs(s - 1.0) for s in obj.scale)
         eul = (
@@ -307,7 +451,6 @@ def main(argv: list[str] | None = None) -> int:
             bad_transforms.append(f"{obj.name}.rotation={tuple(round(x, 5) for x in eul)}")
 
     bad_transforms.extend(_gltf_node_unapplied_transforms(gltf_json))
-    # Deduplicate preserving order
     bad_transforms = list(dict.fromkeys(bad_transforms))
     transforms_ok = len(bad_transforms) == 0
     mesh_checks.append(
@@ -516,8 +659,249 @@ def main(argv: list[str] | None = None) -> int:
         )
     )
 
-    all_checks = gltf_checks + mesh_checks
+    # 3. Extract rig + socket metadata & run SOCKET_* checks if applicable
+    rig_meta, sockets_meta = socket_helpers.extract_rig_and_socket_metadata(
+        bpy.context.scene,
+        gltf_json=gltf_json,
+        archetype=rig_archetype,
+        rest_pose=rest_pose,
+        secondary_chains=secondary_chains,
+        foliage_mode=foliage_mode,
+        bake_socket_bones=bake_socket_bones,
+        socket_storage=socket_storage,
+    )
+
+    socket_empties = sorted(kit.get_socket_objects(), key=lambda o: o.name)
+    gltf_nodes = (gltf_json or {}).get("nodes") or []
+    joint_and_skel_indices: set[int] = set()
+    for skin in (gltf_json or {}).get("skins") or []:
+        for j in skin.get("joints") or []:
+            joint_and_skel_indices.add(int(j))
+        if skin.get("skeleton") is not None:
+            joint_and_skel_indices.add(int(skin["skeleton"]))
+
+    gltf_socket_nodes = [
+        (idx, node)
+        for idx, node in enumerate(gltf_nodes)
+        if str(node.get("name", "")).startswith("socket_")
+        and idx not in joint_and_skel_indices
+        and "mesh" not in node
+        and "skin" not in node
+    ]
+
+    socket_checks: list[dict[str, Any]] = []
+    if socket_empties or gltf_socket_nodes or brief_sockets:
+        # SOCKET_SPEC_COMPLETE
+        spec_errors: list[str] = []
+        seen_gltf_socket_names: set[str] = set()
+        gltf_socket_by_name: dict[str, dict[str, Any]] = {}
+        for idx, gnode in gltf_socket_nodes:
+            raw_gname = str(gnode.get("name", ""))
+            clean_gname = raw_gname[len("socket_") :] if raw_gname.startswith("socket_") else raw_gname
+            if not clean_gname or not _SOCKET_NAME_RE.match(clean_gname):
+                spec_errors.append(
+                    f"glTF socket '{raw_gname}' name '{clean_gname}' is not ASCII snake_case"
+                )
+            if len(clean_gname.encode("utf-8")) > max_socket_name_len:
+                spec_errors.append(
+                    f"glTF socket '{clean_gname}' exceeds max length {max_socket_name_len}"
+                )
+            if clean_gname in seen_gltf_socket_names:
+                spec_errors.append(f"duplicate glTF socket node '{raw_gname}'")
+            seen_gltf_socket_names.add(clean_gname)
+            gltf_socket_by_name[clean_gname] = gnode
+
+        found_names: set[str] = set()
+        for emp in socket_empties:
+            clean_name = emp.name[len("socket_") :] if emp.name.startswith("socket_") else emp.name
+            found_names.add(clean_name)
+            if not clean_name or not _SOCKET_NAME_RE.match(clean_name):
+                spec_errors.append(f"socket '{emp.name}' name '{clean_name}' is not ASCII snake_case")
+            if len(clean_name.encode("utf-8")) > max_socket_name_len:
+                spec_errors.append(
+                    f"socket '{clean_name}' exceeds max length {max_socket_name_len}"
+                )
+            raw_stype = emp.get("socket_type", "mount")
+            stype = str(raw_stype) if raw_stype is not None else ""
+            if not stype or not _SOCKET_NAME_RE.match(stype):
+                spec_errors.append(f"socket '{clean_name}' invalid socket_type '{raw_stype}'")
+            default_mate = socket_helpers.SOCKET_TYPE_REGISTRY.get(stype, {"mate_mode": "aligned"})["mate_mode"]
+            raw_mate = emp.get("mate_mode", default_mate)
+            mate_mode = str(raw_mate) if raw_mate is not None else ""
+            if mate_mode not in ("aligned", "opposing"):
+                spec_errors.append(f"socket '{clean_name}' invalid mate_mode '{raw_mate}'")
+
+        for bname in brief_sockets:
+            if bname not in found_names and bname not in seen_gltf_socket_names:
+                spec_errors.append(f"brief-declared socket 'socket_{bname}' missing from GLB")
+
+        socket_checks.append(
+            _make_check(
+                "SOCKET_SPEC_COMPLETE",
+                len(spec_errors) == 0,
+                "All declared and present sockets have valid names, types, and mate modes"
+                if not spec_errors
+                else "; ".join(spec_errors),
+                actual=sorted(found_names | seen_gltf_socket_names),
+                limit={"brief_sockets": brief_sockets, "max_socket_name_len": max_socket_name_len},
+            )
+        )
+
+        # SOCKET_PARENT_EXISTS
+        parent_errors: list[str] = []
+        skins = (gltf_json or {}).get("skins") or []
+        skin_joint_names: set[str] = set()
+        if len(skins) == 1:
+            for j in skins[0].get("joints") or []:
+                ji = int(j)
+                if 0 <= ji < len(gltf_nodes):
+                    jname = gltf_nodes[ji].get("name")
+                    if jname:
+                        skin_joint_names.add(str(jname))
+
+        for emp in socket_empties:
+            clean_name = emp.name[len("socket_") :] if emp.name.startswith("socket_") else emp.name
+            blender_pb = (
+                str(emp.parent_bone)
+                if (emp.parent is not None and emp.parent.type == "ARMATURE" and emp.parent_type == "BONE" and emp.parent_bone)
+                else None
+            )
+            extra_pb = emp.get("parent_bone", None)
+            if extra_pb == "":
+                extra_pb = None
+            gnode = gltf_socket_by_name.get(clean_name)
+            if gnode is None:
+                gnode = next(
+                    (v for k, v in gltf_socket_by_name.items() if k.startswith(clean_name)),
+                    {},
+                )
+            g_extra_pb = (gnode.get("extras") or {}).get("parent_bone", None)
+            if g_extra_pb == "":
+                g_extra_pb = None
+            declared_pb = extra_pb if extra_pb is not None else g_extra_pb
+
+            if len(skins) == 0:
+                if declared_pb is not None or blender_pb is not None:
+                    parent_errors.append(
+                        f"socket '{clean_name}' has parent_bone '{declared_pb or blender_pb}' when len(skins)==0 (must be null)"
+                    )
+            else:
+                if declared_pb is not None:
+                    dpb = str(declared_pb)
+                    if len(skins) != 1 or dpb not in skin_joint_names:
+                        parent_errors.append(
+                            f"socket '{clean_name}' declared parent_bone '{dpb}' not in skin.joints"
+                        )
+                    elif blender_pb != dpb:
+                        parent_errors.append(
+                            f"socket '{clean_name}' Blender parent ({emp.parent_type}, '{blender_pb}') != '{dpb}'"
+                        )
+                if blender_pb is not None:
+                    if len(skins) != 1 or blender_pb not in skin_joint_names:
+                        parent_errors.append(
+                            f"socket '{clean_name}' Blender parent_bone '{blender_pb}' not in skin.joints"
+                        )
+
+        socket_checks.append(
+            _make_check(
+                "SOCKET_PARENT_EXISTS",
+                len(parent_errors) == 0,
+                "All socket parent_bone bindings valid"
+                if not parent_errors
+                else "; ".join(parent_errors),
+                actual=parent_errors,
+                limit=sorted(skin_joint_names) if len(skins) == 1 else None,
+            )
+        )
+
+        # SOCKET_TRANSFORM_VALID
+        tf_errors: list[str] = []
+        for s_meta in sockets_meta:
+            sname = s_meta["name"]
+            mb = s_meta["model_bind"]
+            pos = mb["position"]
+            rot = mb["rotation_quat"]
+            scl = mb["scale"]
+            if not all(math.isfinite(float(v)) for v in pos):
+                tf_errors.append(f"socket '{sname}' non-finite position {pos}")
+            if not all(math.isfinite(float(v)) for v in rot):
+                tf_errors.append(f"socket '{sname}' non-finite rotation_quat {rot}")
+            else:
+                rnorm = math.sqrt(sum(float(v) * float(v) for v in rot))
+                if abs(rnorm - 1.0) > 1e-3:
+                    tf_errors.append(f"socket '{sname}' rotation_quat norm={rnorm:.6f} != 1.0")
+            if not all(math.isfinite(float(v)) for v in scl) or any(
+                abs(float(v) - 1.0) > 1e-3 for v in scl
+            ):
+                tf_errors.append(f"socket '{sname}' model_bind scale {scl} != (1,1,1)")
+
+        for emp in socket_empties:
+            if any(abs(float(s) - 1.0) > 1e-3 for s in emp.scale):
+                tf_errors.append(
+                    f"socket '{emp.name}' Blender scale {tuple(round(float(x), 5) for x in emp.scale)} != (1,1,1)"
+                )
+
+        for _, gnode in gltf_socket_nodes:
+            gname = str(gnode.get("name", "socket"))
+            if "scale" in gnode:
+                gs = gnode["scale"]
+                if any(abs(float(v) - 1.0) > 1e-3 for v in gs):
+                    tf_errors.append(f"glTF node '{gname}' scale {gs} != (1,1,1)")
+            if "matrix" in gnode:
+                gm = [float(v) for v in gnode["matrix"]]
+                sx = math.sqrt(gm[0] * gm[0] + gm[1] * gm[1] + gm[2] * gm[2])
+                sy = math.sqrt(gm[4] * gm[4] + gm[5] * gm[5] + gm[6] * gm[6])
+                sz = math.sqrt(gm[8] * gm[8] + gm[9] * gm[9] + gm[10] * gm[10])
+                if any(abs(sv - 1.0) > 1e-3 for sv in (sx, sy, sz)):
+                    tf_errors.append(f"glTF node '{gname}' matrix scale {[sx, sy, sz]} != (1,1,1)")
+
+        socket_checks.append(
+            _make_check(
+                "SOCKET_TRANSFORM_VALID",
+                len(tf_errors) == 0,
+                "All socket transforms finite, unit-quaternion, and unit-scale"
+                if not tf_errors
+                else "; ".join(tf_errors),
+                actual=tf_errors,
+                limit=[],
+            )
+        )
+
+        # SOCKET_BOUNDS_SANITY
+        margin = max(max(sz_yup) if sz_yup else 0.0, 0.25) * socket_bounds_margin_ratio
+        bounds_errors: list[str] = []
+        min_allowed = [round(mn_yup[i] - margin, 6) for i in range(3)]
+        max_allowed = [round(mx_yup[i] + margin, 6) for i in range(3)]
+        for s_meta in sockets_meta:
+            sname = s_meta["name"]
+            pos = s_meta["model_bind"]["position"]
+            for axis_i, axis_lbl in ((0, "X"), (1, "Y"), (2, "Z")):
+                if pos[axis_i] < mn_yup[axis_i] - margin - 1e-6 or pos[axis_i] > mx_yup[axis_i] + margin + 1e-6:
+                    bounds_errors.append(
+                        f"socket '{sname}' {axis_lbl}={pos[axis_i]:.4f} outside "
+                        f"[{min_allowed[axis_i]:.4f}, {max_allowed[axis_i]:.4f}]"
+                    )
+
+        socket_checks.append(
+            _make_check(
+                "SOCKET_BOUNDS_SANITY",
+                len(bounds_errors) == 0,
+                f"All sockets within mesh AABB + {margin:.4f}m margin"
+                if not bounds_errors
+                else "; ".join(bounds_errors),
+                actual=bounds_errors,
+                limit={"min_allowed": min_allowed, "max_allowed": max_allowed, "margin": round(margin, 6)},
+            )
+        )
+
+    all_checks = gltf_checks + mesh_checks + socket_checks
     passed = all(c["passed"] for c in all_checks)
+    bone_count = (
+        int(rig_meta["bone_count"])
+        if rig_meta is not None
+        else int(gltf_stats.get("bone_count", 0))
+    )
+
     metrics = {
         "schema_version": "1.0.0",
         "asset_id": asset_id,
@@ -534,7 +918,14 @@ def main(argv: list[str] | None = None) -> int:
             "materials": mat_count,
             "max_texture_px": max_tex_px,
             "file_bytes": file_bytes,
+            "bone_count": bone_count,
+            "socket_count": len(sockets_meta),
+            "has_vertex_color": has_vertex_color,
             "bounds": bounds_dict,
+        },
+        "extensions_preview": {
+            "rig": rig_meta,
+            "sockets": sockets_meta,
         },
     }
     _write_metrics(args.out, metrics)

@@ -19,6 +19,15 @@ GLTF_RULE_IDS = {
     "GLTF_U16_VERTEX_LIMIT",
     "GLTF_NO_MORPH_TARGETS",
     "GLTF_EMBEDDED_RESOURCES",
+    "RIG_SINGLE_SKIN",
+    "RIG_BONE_BUDGET",
+    "RIG_BONE_NAMES_RAYLIB",
+    "RIG_ALL_PRIMITIVES_SKINNED",
+    "RIG_WEIGHT_LIMIT_4",
+    "RIG_WEIGHT_NORMALIZED",
+    "RIG_IBM_FINITE_AND_MATCH",
+    "RIG_HIERARCHY_VALID",
+    "RIG_BONE_SCALE_CLEAN",
 }
 
 
@@ -47,16 +56,22 @@ def test_validate_gltf_container(filename: str, tmp_path: Path) -> None:
     glb_path = FIXTURES_DIR / filename
     out_json = tmp_path / f"{filename}.gltf.json"
 
+    cmd = [
+        sys.executable,
+        "_tools/validate_gltf.py",
+        str(glb_path),
+        "--profile",
+        spec["profile"],
+        "--category",
+        spec["category"],
+        "--out",
+        str(out_json),
+    ]
+    if spec.get("rig_archetype"):
+        cmd.extend(["--rig-archetype", spec["rig_archetype"]])
+
     res = subprocess.run(
-        [
-            sys.executable,
-            "_tools/validate_gltf.py",
-            str(glb_path),
-            "--profile",
-            spec["profile"],
-            "--out",
-            str(out_json),
-        ],
+        cmd,
         cwd=ROOT,
         capture_output=True,
         text=True,
@@ -87,23 +102,27 @@ def test_validate_3d_blender(filename: str, tmp_path: Path) -> None:
     asset_dir.mkdir(parents=True, exist_ok=True)
     out_json = tmp_path / f"{filename}.3d.json"
 
+    cmd = [
+        str(ROOT / "_tools" / "run_blender.sh"),
+        "--python",
+        str(ROOT / "_tools" / "blender" / "validate_3d.py"),
+        "--",
+        "--input",
+        str(glb_path),
+        "--asset-dir",
+        str(asset_dir),
+        "--profile",
+        spec["profile"],
+        "--category",
+        spec["category"],
+        "--out",
+        str(out_json),
+    ]
+    if spec.get("rig_archetype"):
+        cmd.extend(["--rig-archetype", spec["rig_archetype"]])
+
     res = subprocess.run(
-        [
-            str(ROOT / "_tools" / "run_blender.sh"),
-            "--python",
-            str(ROOT / "_tools" / "blender" / "validate_3d.py"),
-            "--",
-            "--input",
-            str(glb_path),
-            "--asset-dir",
-            str(asset_dir),
-            "--profile",
-            spec["profile"],
-            "--category",
-            spec["category"],
-            "--out",
-            str(out_json),
-        ],
+        cmd,
         cwd=ROOT,
         capture_output=True,
         text=True,

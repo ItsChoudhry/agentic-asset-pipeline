@@ -1,24 +1,38 @@
 #!/usr/bin/env python3
-"""Normalize raw 3D glTF (.glb) geometry, transforms, pivot, normals, UVs, and textures."""
+"""Normalize raw 3D glTF (.glb) geometry, rigs, sockets, transforms, pivot, normals, UVs, and textures."""
 
 from __future__ import annotations
 
 import argparse
+import json
+import struct
 import sys
 from pathlib import Path
+from typing import Any
 
 import bmesh
 import bpy
-from mathutils import Vector
+from mathutils import Matrix, Quaternion, Vector
+
+GLB_MAGIC = 0x46546C67
+CHUNK_JSON = 0x4E4F534A
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import kit  # noqa: E402
+import skin_helpers  # noqa: E402
+import socket_helpers  # noqa: E402
 
 
 def _write_check(out_check: Path | None, line: str) -> None:
     if out_check is not None:
         out_check.parent.mkdir(parents=True, exist_ok=True)
         out_check.write_text(line + "\n", encoding="utf-8")
+
+
+def _ensure_object_mode() -> None:
+    active = bpy.context.active_object
+    if active is not None and active.mode != "OBJECT":
+        bpy.ops.object.mode_set(mode="OBJECT")
 
 
 def _nearest_pot_clamped(val: int, max_tex: int) -> int:
@@ -53,12 +67,147 @@ def _parse_target_size(raw: str) -> tuple[float, float, float]:
     return (float(parts[0]), float(parts[1]), float(parts[2]))
 
 
+def _reset_object_trs(obj: bpy.types.Object) -> None:
+    obj.parent = None
+    obj.parent_type = "OBJECT"
+    obj.matrix_parent_inverse = Matrix.Identity(4)
+    obj.location = (0.0, 0.0, 0.0)
+    obj.rotation_euler = (0.0, 0.0, 0.0)
+    obj.rotation_quaternion = (1.0, 0.0, 0.0, 0.0)
+    obj.scale = (1.0, 1.0, 1.0)
+
+
+def _recalc_face_normals_welded(bm: bmesh.types.BMesh) -> None:
+    """Recalculate outward normals on a welded topology copy so glTF split-vertex seams don't flip faces."""
+    if len(bm.faces) == 0:
+        return
+    bm.faces.ensure_lookup_table()
+    bm_weld = bm.copy()
+    orig_layer = bm_weld.faces.layers.int.new("_orig_idx")
+    for idx, f in enumerate(bm_weld.faces):
+        f[orig_layer] = idx
+    bmesh.ops.remove_doubles(bm_weld, verts=bm_weld.verts, dist=1e-6)
+    bm_weld.normal_update()
+    pre_normals = {f[orig_layer]: f.normal.copy() for f in bm_weld.faces}
+    bmesh.ops.recalc_face_normals(bm_weld, faces=bm_weld.faces)
+    to_flip = [
+        f[orig_layer]
+        for f in bm_weld.faces
+        if f.normal.dot(pre_normals[f[orig_layer]]) < 0.0
+    ]
+    bm_weld.free()
+    for idx in to_flip:
+        bm.faces[idx].normal_flip()
+
+
+def _gltf_node_local_matrix(node: dict[str, Any]) -> Matrix:
+    if "matrix" in node:
+        m = [float(x) for x in node["matrix"]]
+        return Matrix(
+            (
+                (m[0], m[4], m[8], m[12]),
+                (m[1], m[5], m[9], m[13]),
+                (m[2], m[6], m[10], m[14]),
+                (m[3], m[7], m[11], m[15]),
+            )
+        )
+    t = node.get("translation", [0.0, 0.0, 0.0])
+    r = node.get("rotation", [0.0, 0.0, 0.0, 1.0])
+    s = node.get("scale", [1.0, 1.0, 1.0])
+    q = Quaternion((float(r[3]), float(r[0]), float(r[1]), float(r[2])))
+    q.normalize()
+    return (
+        Matrix.Translation((float(t[0]), float(t[1]), float(t[2])))
+        @ q.to_matrix().to_4x4()
+        @ Matrix.Diagonal((float(s[0]), float(s[1]), float(s[2]), 1.0))
+    )
+
+
+def _recover_gltf_socket_world_bl(glb_path: Path) -> dict[str, Matrix]:
+    """Recover true world-space Blender matrices for socket_* nodes directly from GLB JSON.
+
+    Workaround for Blender 5.3's import_scene.gltf shifting BONE-parented Empty transforms
+    when the Armature root carries non-unit scale.
+    """
+    try:
+        data = glb_path.read_bytes()
+    except OSError:
+        return {}
+    if len(data) < 20:
+        return {}
+    magic, version, declared_len = struct.unpack("<III", data[:12])
+    if magic != GLB_MAGIC or version != 2 or declared_len != len(data):
+        return {}
+    chunk0_len, chunk0_type = struct.unpack("<II", data[12:20])
+    if chunk0_type != CHUNK_JSON or 20 + chunk0_len > len(data):
+        return {}
+    try:
+        gltf_json = json.loads(data[20 : 20 + chunk0_len].decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return {}
+    if not isinstance(gltf_json, dict):
+        return {}
+
+    nodes = gltf_json.get("nodes") or []
+    joint_nodes: set[int] = set()
+    for skin in gltf_json.get("skins") or []:
+        for j in skin.get("joints") or []:
+            joint_nodes.add(int(j))
+        if skin.get("skeleton") is not None:
+            joint_nodes.add(int(skin["skeleton"]))
+
+    recovered: dict[str, Matrix] = {}
+    visited: set[int] = set()
+
+    def _walk(node_idx: int, parent_yup: Matrix) -> None:
+        if node_idx in visited or node_idx < 0 or node_idx >= len(nodes):
+            return
+        visited.add(node_idx)
+        node = nodes[node_idx]
+        world_yup = parent_yup @ _gltf_node_local_matrix(node)
+        name = str(node.get("name", ""))
+        if (
+            name.startswith("socket_")
+            and node_idx not in joint_nodes
+            and "mesh" not in node
+            and "skin" not in node
+        ):
+            recovered[name] = kit.yup_to_blender_mat(world_yup)
+        for child_idx in node.get("children") or []:
+            _walk(int(child_idx), world_yup)
+
+    scenes = gltf_json.get("scenes") or []
+    default_scene_idx = gltf_json.get("scene")
+    if isinstance(default_scene_idx, int) and 0 <= default_scene_idx < len(scenes):
+        for root_idx in scenes[default_scene_idx].get("nodes") or []:
+            _walk(int(root_idx), Matrix.Identity(4))
+    for scene in scenes:
+        for root_idx in scene.get("nodes") or []:
+            _walk(int(root_idx), Matrix.Identity(4))
+    for idx in range(len(nodes)):
+        if idx not in visited:
+            _walk(idx, Matrix.Identity(4))
+
+    return recovered
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Normalize raw.glb to Raylib coordinate, pivot, scale, UV, and texture standards."
+        description="Normalize raw.glb to Raylib coordinate, rig, socket, pivot, scale, UV, and texture standards."
     )
     parser.add_argument("--input", type=Path, required=True, help="Input raw.glb path")
     parser.add_argument("--output", type=Path, required=True, help="Output normalized.glb path")
+    parser.add_argument(
+        "--profile",
+        default=None,
+        help="Profile name under _shared/profiles/ (default: from asset CONTEXT.md or default-lowpoly)",
+    )
+    parser.add_argument(
+        "--asset-dir",
+        type=Path,
+        default=None,
+        help="Optional asset directory containing CONTEXT.md",
+    )
     parser.add_argument(
         "--pivot",
         choices=["bottom-center", "center", "custom"],
@@ -97,6 +246,28 @@ def main(argv: list[str] | None = None) -> int:
         print(msg)
         return 1
 
+    context_fm: dict[str, Any] = {}
+    if args.asset_dir is not None:
+        context_fm = kit.parse_yaml_frontmatter(args.asset_dir / "CONTEXT.md")
+
+    profile_name = str(args.profile or context_fm.get("profile") or "default-lowpoly")
+    repo_root = kit.find_repo_root()
+    try:
+        profile = kit.load_profile(profile_name, repo_root=repo_root)
+    except FileNotFoundError as exc:
+        msg = f"fail: {exc}"
+        _write_check(args.out_check, msg)
+        print(msg)
+        return 1
+
+    rigging_cfg = profile.get("rigging_3d", {})
+    sockets_cfg = profile.get("sockets_3d", {})
+    max_influences = int(rigging_cfg.get("max_influences_per_vertex", 4))
+    max_bone_name_len = int(rigging_cfg.get("max_bone_name_len", 31))
+    bake_socket_bones = bool(sockets_cfg.get("bake_socket_bones", False))
+    if isinstance(context_fm.get("bake_socket_bones"), bool):
+        bake_socket_bones = bool(context_fm["bake_socket_bones"])
+
     kit.clear_scene()
     try:
         kit.import_glb(args.input)
@@ -106,6 +277,7 @@ def main(argv: list[str] | None = None) -> int:
         print(msg)
         return 1
 
+    _ensure_object_mode()
     meshes = kit.get_mesh_objects()
     if not meshes:
         msg = "fail: no mesh objects found in input GLB"
@@ -113,28 +285,23 @@ def main(argv: list[str] | None = None) -> int:
         print(msg)
         return 1
 
-    # Remove non-mesh objects (empties, lights, cameras) after clearing parents cleanly
+    armatures = kit.get_armature_objects()
+    if len(armatures) > 1:
+        names = ", ".join(a.name for a in armatures)
+        msg = f"fail: multiple armatures found ({len(armatures)}: {names}); Raylib supports at most 1 skin"
+        _write_check(args.out_check, msg)
+        print(msg)
+        return 1
+
+    arm_obj = armatures[0] if armatures else None
+    sockets = kit.get_socket_objects()
+
+    # Make mesh data single-user and apply any constructive non-Armature modifiers
     for obj in meshes:
-        if obj.parent is not None:
-            bpy.ops.object.select_all(action="DESELECT")
-            obj.select_set(True)
-            bpy.context.view_layer.objects.active = obj
-            bpy.ops.object.parent_clear(type="CLEAR_KEEP_TRANSFORM")
-        if obj.data.users > 1:
+        if obj.data is not None and obj.data.users > 1:
             obj.data = obj.data.copy()
+        skin_helpers.apply_non_armature_modifiers(obj)
 
-    for obj in list(bpy.context.scene.objects):
-        if obj.type != "MESH":
-            bpy.data.objects.remove(obj, do_unlink=True)
-
-    meshes = kit.get_mesh_objects()
-    bpy.ops.object.select_all(action="DESELECT")
-    for obj in meshes:
-        obj.select_set(True)
-    bpy.context.view_layer.objects.active = meshes[0]
-    bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
-
-    # Ensure there is actual geometry
     total_faces = sum(len(o.data.polygons) for o in meshes if o.data is not None)
     if total_faces == 0:
         msg = "fail: input meshes contain 0 faces"
@@ -142,7 +309,123 @@ def main(argv: list[str] | None = None) -> int:
         print(msg)
         return 1
 
-    # Uniform scale to match target height or target size
+    # 1. Reset Armature to REST pose and clear all pose.bones transforms
+    if arm_obj is not None:
+        arm_obj.data.pose_position = "REST"
+        for pb in arm_obj.pose.bones:
+            pb.location = (0.0, 0.0, 0.0)
+            pb.rotation_quaternion = (1.0, 0.0, 0.0, 0.0)
+            pb.rotation_euler = (0.0, 0.0, 0.0)
+            pb.scale = (1.0, 1.0, 1.0)
+        bpy.context.view_layer.update()
+
+    # 2. Snapshot Socket Empties and Armature EditBones in world space
+    gltf_socket_world_bl = _recover_gltf_socket_world_bl(args.input)
+    socket_snaps: list[dict[str, Any]] = []
+    for emp in sockets:
+        pbone = (
+            emp.parent_bone
+            if (
+                arm_obj is not None
+                and emp.parent == arm_obj
+                and emp.parent_type == "BONE"
+                and emp.parent_bone
+                and emp.parent_bone in arm_obj.data.bones
+            )
+            else None
+        )
+        m_sock_w = gltf_socket_world_bl.get(emp.name)
+        if m_sock_w is not None:
+            m_sock_w = m_sock_w.copy()
+        else:
+            m_sock_w = emp.matrix_world.copy()
+        socket_snaps.append(
+            {
+                "obj": emp,
+                "matrix_world": m_sock_w,
+                "parent_bone": pbone,
+            }
+        )
+
+    bone_snaps: list[dict[str, Any]] = []
+    if arm_obj is not None:
+        arm_mw = arm_obj.matrix_world.copy()
+        arm_mw_3 = arm_mw.to_3x3()
+        bpy.ops.object.select_all(action="DESELECT")
+        arm_obj.select_set(True)
+        bpy.context.view_layer.objects.active = arm_obj
+        bpy.ops.object.mode_set(mode="EDIT")
+        for eb in arm_obj.data.edit_bones:
+            z_dir = arm_mw_3 @ eb.z_axis
+            z_axis_w = z_dir.normalized() if z_dir.length > 1e-8 else Vector((0.0, 0.0, 1.0))
+            bone_snaps.append(
+                {
+                    "name": eb.name,
+                    "head_w": arm_mw @ eb.head,
+                    "tail_w": arm_mw @ eb.tail,
+                    "z_axis_w": z_axis_w,
+                    "head_radius": float(eb.head_radius),
+                    "tail_radius": float(eb.tail_radius),
+                    "envelope_distance": float(eb.envelope_distance),
+                    "parent_name": eb.parent.name if eb.parent is not None else None,
+                    "use_deform": bool(eb.use_deform),
+                    "use_connect": bool(eb.use_connect),
+                }
+            )
+        bpy.ops.object.mode_set(mode="OBJECT")
+
+    # 3. Bake mesh vertices into world space, clear mesh/armature/socket parents & reset TRS
+    for obj in meshes:
+        if obj.data is not None:
+            mw = obj.matrix_world.copy()
+            for v in obj.data.vertices:
+                v.co = mw @ v.co
+            obj.data.update()
+        _reset_object_trs(obj)
+
+    if arm_obj is not None:
+        _reset_object_trs(arm_obj)
+
+    for snap in socket_snaps:
+        _reset_object_trs(snap["obj"])
+
+    bpy.context.view_layer.update()
+
+    # Remove cameras, lights, non-socket empties, and any glTF_not_exported objects
+    keep_ptrs = {o.as_pointer() for o in meshes}
+    if arm_obj is not None:
+        keep_ptrs.add(arm_obj.as_pointer())
+    for emp in sockets:
+        keep_ptrs.add(emp.as_pointer())
+
+    for obj in list(bpy.context.scene.objects):
+        if obj.as_pointer() not in keep_ptrs or kit._is_gltf_not_exported(obj):
+            bpy.data.objects.remove(obj, do_unlink=True)
+
+    # Re-write EditBones in world space (now matching armature local space)
+    if arm_obj is not None and bone_snaps:
+        bpy.ops.object.select_all(action="DESELECT")
+        arm_obj.select_set(True)
+        bpy.context.view_layer.objects.active = arm_obj
+        bpy.ops.object.mode_set(mode="EDIT")
+        for eb in arm_obj.data.edit_bones:
+            eb.use_connect = False
+        for snap in bone_snaps:
+            eb = arm_obj.data.edit_bones[snap["name"]]
+            eb.head = snap["head_w"]
+            eb.tail = snap["tail_w"]
+            eb.head_radius = snap["head_radius"]
+            eb.tail_radius = snap["tail_radius"]
+            eb.envelope_distance = snap["envelope_distance"]
+            eb.use_deform = snap["use_deform"]
+            eb.align_roll(snap["z_axis_w"])
+        for snap in bone_snaps:
+            eb = arm_obj.data.edit_bones[snap["name"]]
+            eb.use_connect = snap["use_connect"]
+        bpy.ops.object.mode_set(mode="OBJECT")
+        bpy.context.view_layer.update()
+
+    # 4. Compute shared scale_factor and pivot shift_bl from Y-up / Blender mesh bounds
     scale_factor = 1.0
     _, _, sz_yup = kit.get_world_bounds_yup(meshes)
     if args.target_height is not None and args.target_height > 0.0:
@@ -155,51 +438,106 @@ def main(argv: list[str] | None = None) -> int:
         if target_max > 0.0 and curr_max > 1e-8:
             scale_factor = target_max / curr_max
 
-    if abs(scale_factor - 1.0) > 1e-7:
-        for obj in meshes:
-            obj.scale = (scale_factor, scale_factor, scale_factor)
-        bpy.ops.object.select_all(action="DESELECT")
-        for obj in meshes:
-            obj.select_set(True)
-        bpy.context.view_layer.objects.active = meshes[0]
-        bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
-
-    # Shift vertex geometry to satisfy pivot anchor with object origin at (0, 0, 0)
     mn_bl, mx_bl, _ = kit.get_world_bounds_blender(meshes)
-    shift = Vector((0.0, 0.0, 0.0))
+    mn_scaled = mn_bl * scale_factor
+    mx_scaled = mx_bl * scale_factor
+    shift_bl = Vector((0.0, 0.0, 0.0))
     if args.pivot == "bottom-center":
-        shift = Vector(
+        shift_bl = Vector(
             (
-                (mn_bl.x + mx_bl.x) * 0.5,
-                (mn_bl.y + mx_bl.y) * 0.5,
-                mn_bl.z,
+                (mn_scaled.x + mx_scaled.x) * 0.5,
+                (mn_scaled.y + mx_scaled.y) * 0.5,
+                mn_scaled.z,
             )
         )
     elif args.pivot == "center":
-        shift = (mn_bl + mx_bl) * 0.5
+        shift_bl = (mn_scaled + mx_scaled) * 0.5
 
-    if shift.length > 1e-9:
-        for obj in meshes:
+    norm_mat = Matrix.Translation(-shift_bl) @ Matrix.Scale(scale_factor, 4)
+
+    # 5. Apply norm_mat identically to meshes, EditBones, re-attached meshes, and Socket Empties
+    for obj in meshes:
+        if obj.data is not None:
             for v in obj.data.vertices:
-                v.co -= shift
+                v.co = norm_mat @ v.co
             obj.data.update()
 
-    # Re-apply transforms & reset rotation mode cleanly
-    bpy.ops.object.select_all(action="DESELECT")
-    for obj in meshes:
-        obj.select_set(True)
-    bpy.context.view_layer.objects.active = meshes[0]
-    bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
+    if arm_obj is not None and bone_snaps:
+        bpy.ops.object.select_all(action="DESELECT")
+        arm_obj.select_set(True)
+        bpy.context.view_layer.objects.active = arm_obj
+        bpy.ops.object.mode_set(mode="EDIT")
+        for eb in arm_obj.data.edit_bones:
+            eb.use_connect = False
+        for snap in bone_snaps:
+            eb = arm_obj.data.edit_bones[snap["name"]]
+            eb.head = norm_mat @ snap["head_w"]
+            eb.tail = norm_mat @ snap["tail_w"]
+            eb.head_radius = snap["head_radius"] * scale_factor
+            eb.tail_radius = snap["tail_radius"] * scale_factor
+            eb.envelope_distance = snap["envelope_distance"] * scale_factor
+            eb.align_roll(snap["z_axis_w"])
+        for snap in bone_snaps:
+            eb = arm_obj.data.edit_bones[snap["name"]]
+            eb.use_connect = snap["use_connect"]
+        bpy.ops.object.mode_set(mode="OBJECT")
+        bpy.context.view_layer.update()
 
-    # Hygiene: remove loose vertices, recalculate outward normals, ensure UVs if textured
+        # Re-attach every mesh to arm_obj with identity parent inverse and active ARMATURE modifier
+        for obj in meshes:
+            obj.parent = arm_obj
+            obj.parent_type = "OBJECT"
+            obj.matrix_parent_inverse = Matrix.Identity(4)
+            arm_mod = next((m for m in obj.modifiers if m.type == "ARMATURE"), None)
+            if arm_mod is None:
+                arm_mod = obj.modifiers.new(name="Armature", type="ARMATURE")
+            arm_mod.object = arm_obj
+            arm_mod.use_vertex_groups = True
+
+    for snap in socket_snaps:
+        emp = snap["obj"]
+        m_sock_w: Matrix = snap["matrix_world"]
+        pos_new = norm_mat @ m_sock_w.translation
+        _, rot_q, _ = m_sock_w.decompose()
+        rot_q.normalize()
+        m_sock_new = Matrix.Translation(pos_new) @ rot_q.to_matrix().to_4x4()
+
+        pbone = snap["parent_bone"]
+        if pbone is not None and arm_obj is not None and pbone in arm_obj.data.bones:
+            bone = arm_obj.data.bones[pbone]
+            emp.parent = arm_obj
+            emp.parent_type = "BONE"
+            emp.parent_bone = pbone
+            emp.matrix_parent_inverse = Matrix.Identity(4)
+            tail_mw = arm_obj.matrix_world @ bone.matrix_local @ Matrix.Translation((0.0, bone.length, 0.0))
+            emp.matrix_basis = tail_mw.inverted() @ m_sock_new
+            emp.scale = (1.0, 1.0, 1.0)
+        else:
+            emp.parent = None
+            emp.parent_type = "OBJECT"
+            emp.matrix_parent_inverse = Matrix.Identity(4)
+            emp.matrix_world = m_sock_new
+            emp.scale = (1.0, 1.0, 1.0)
+
+    bpy.context.view_layer.update()
+
+    # 6. Optional opt-in: bake socket bones into armature
+    if bake_socket_bones and arm_obj is not None and sockets:
+        socket_helpers.bake_socket_bones_into_armature(
+            arm_obj, sockets, max_bone_name_len=max_bone_name_len
+        )
+
+    # 7. Geometry hygiene (preserves deform layers and color_attributes), UVs, textures, weight sanitization
     for obj in meshes:
+        if obj.data is None:
+            continue
         bm = bmesh.new()
         bm.from_mesh(obj.data)
         loose = [v for v in bm.verts if not v.link_faces]
         for v in loose:
             bm.verts.remove(v)
         if len(bm.faces) > 0:
-            bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+            _recalc_face_normals_welded(bm)
         bm.to_mesh(obj.data)
         bm.free()
         obj.data.update()
@@ -228,12 +566,24 @@ def main(argv: list[str] | None = None) -> int:
             img.pack()
             resized_imgs.append(f"{img.name}: {w}x{h}->{tw}x{th}")
 
-    kit.export_glb(args.output, meshes)
+    if arm_obj is not None:
+        for obj in meshes:
+            skin_helpers.sanitize_weights(obj, arm_obj, max_influences=max_influences)
+
+    # 8. Export normalized GLB preserving armature & socket_* Empties
+    export_objs: list[bpy.types.Object] = list(meshes)
+    if arm_obj is not None:
+        export_objs.append(arm_obj)
+    export_objs.extend(sockets)
+
+    kit.export_glb(args.output, export_objs, rigged=(arm_obj is not None))
 
     mn_y, mx_y, sz_y = kit.get_world_bounds_yup(meshes)
+    bone_count = len(arm_obj.data.bones) if arm_obj is not None else 0
     summary = (
         f"pass\n\nNormalized `{args.input.name}` -> `{args.output.name}` "
-        f"(pivot={args.pivot}, size_yup={sz_y}, resized_images={len(resized_imgs)})."
+        f"(pivot={args.pivot}, size_yup={sz_y}, rigged={arm_obj is not None}, "
+        f"bones={bone_count}, sockets={len(sockets)}, resized_images={len(resized_imgs)})."
     )
     _write_check(args.out_check, summary)
     print(summary.splitlines()[0])

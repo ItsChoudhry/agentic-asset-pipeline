@@ -56,9 +56,21 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 1
 
+    armatures = kit.get_armature_objects()
+    total_bones = sum(len(a.data.bones) for a in armatures if a.data is not None)
+    has_vertex_color = any(
+        bool(o.data is not None and len(o.data.color_attributes) > 0) for o in meshes
+    )
+    sockets = kit.get_socket_objects()
+
     _write_check(
         args.out_check,
-        f"pass\n\nInspected `{args.input.name}`: {len(meshes)} mesh(es), {total_verts} vertices, {total_faces} faces.",
+        (
+            f"pass\n\nInspected `{args.input.name}`: {len(meshes)} mesh(es), "
+            f"{total_verts} vertices, {total_faces} faces, "
+            f"{len(armatures)} armature(s) ({total_bones} bones), "
+            f"vertex_color={has_vertex_color}, {len(sockets)} socket(s)."
+        ),
     )
     return 0
 

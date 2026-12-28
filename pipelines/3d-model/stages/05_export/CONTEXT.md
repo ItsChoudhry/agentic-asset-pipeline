@@ -16,7 +16,7 @@ Do NOT load: `02_generate/`, `01_brief/inspos/`, or files outside this repositor
 ## Process
 1. Confirm `assets/<id>/04_eval/check.md` starts with `pass`.
 2. Verify `references/export-checklist.md` items and record `pass` in `assets/<id>/05_export/check.md` (human sign-off).
-3. Run `python3 -I _tools/export_asset.py assets/<id>` (creates `exports/<profile>/<id>/<id>.glb`, `preview.png`, and `manifest.json`).
+3. Run `python3 -I _tools/export_asset.py assets/<id>` (creates `exports/<profile>/<id>/<id>.glb`, `preview.png`, and `manifest.json` with `extensions.rig` & `extensions.sockets`, applying profile `socket_storage` rules).
 4. Rebuild catalog index via `python3 -I _tools/index.py assets`.
 
 ## Outputs

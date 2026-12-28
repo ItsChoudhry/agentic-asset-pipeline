@@ -3,7 +3,8 @@
 
 Usage:
     python3 -I _tools/new_asset.py <id> --kind {3d,2d} --category <cat>
-        [--profile default-lowpoly] [--pack <pack-id>] [--target-game <name>] [--force]
+        [--profile default-lowpoly] [--pack <pack-id>] [--target-game <name>]
+        [--rig none] [--rest-pose a_pose] [--chains <c1,c2>] [--sockets <s1,s2>] [--force]
 """
 from __future__ import annotations
 
@@ -17,6 +18,7 @@ import tomllib
 from pathlib import Path
 
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+SNAKE_RE = re.compile(r"^[a-z0-9][a-z0-9_]*$")
 VALID_CATEGORIES = {
     "3d": ("prop", "character", "environment"),
     "2d": ("sprite", "tile", "ui"),
@@ -30,6 +32,29 @@ def repo_root() -> Path:
 def validate_id(value: str, label: str) -> None:
     if not ID_RE.match(value):
         raise ValueError(f"Invalid {label} '{value}': must match {ID_RE.pattern}")
+
+
+def validate_snake_id(value: str, label: str) -> str:
+    cleaned = value.strip()
+    if not SNAKE_RE.match(cleaned):
+        raise ValueError(f"Invalid {label} '{value}': must be snake_case matching {SNAKE_RE.pattern}")
+    return cleaned
+
+
+def parse_csv_identifiers(raw: str, label: str) -> list[str]:
+    if not raw or not raw.strip():
+        return []
+    items: list[str] = []
+    seen: set[str] = set()
+    for part in raw.split(","):
+        cleaned = part.strip()
+        if not cleaned:
+            continue
+        validate_snake_id(cleaned, label)
+        if cleaned not in seen:
+            seen.add(cleaned)
+            items.append(cleaned)
+    return items
 
 
 def load_profile(root: Path, profile: str) -> dict:
@@ -129,6 +154,18 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--pack", default="", help="Optional pack ID")
     parser.add_argument("--target-game", default="", help="Optional target game name")
     parser.add_argument(
+        "--rig", default="none", help="3D rig archetype (default: none)"
+    )
+    parser.add_argument(
+        "--rest-pose", default="a_pose", help="3D rig rest pose (default: a_pose)"
+    )
+    parser.add_argument(
+        "--chains", default="", help="Comma-separated secondary chain names (3D)"
+    )
+    parser.add_argument(
+        "--sockets", default="", help="Comma-separated attachment socket names (3D)"
+    )
+    parser.add_argument(
         "--force", action="store_true", help="Overwrite existing assets/<id>/ directory"
     )
     return parser
@@ -150,6 +187,32 @@ def main(argv: list[str] | None = None) -> int:
         profile_data = load_profile(root, args.profile)
         if args.pack:
             validate_id(args.pack, "pack id")
+        rig_archetype = validate_snake_id(args.rig, "rig archetype")
+        rest_pose = validate_snake_id(args.rest_pose, "rest pose")
+        chains = parse_csv_identifiers(args.chains, "secondary chain")
+        sockets = parse_csv_identifiers(args.sockets, "socket name")
+        if args.kind != "3d" and (rig_archetype != "none" or chains or sockets):
+            raise ValueError("--rig, --chains, and --sockets are only valid for --kind 3d")
+        if args.kind == "3d":
+            rigging_3d = profile_data.get("rigging_3d", {})
+            default_foliage_mode = str(
+                rigging_3d.get("default_foliage_mode", "foliage_vertex_wind")
+            )
+            allowed_foliage_modes = [
+                str(m)
+                for m in rigging_3d.get(
+                    "allowed_foliage_modes", ["foliage_vertex_wind", "foliage_bones"]
+                )
+            ]
+            if rig_archetype in ("foliage", "foliage_default"):
+                rig_archetype = validate_snake_id(
+                    default_foliage_mode, "default_foliage_mode"
+                )
+            if rig_archetype.startswith("foliage_") and rig_archetype not in allowed_foliage_modes:
+                raise ValueError(
+                    f"Foliage rig mode '{rig_archetype}' is not allowed by profile "
+                    f"'{args.profile}' (allowed: {', '.join(allowed_foliage_modes)})"
+                )
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
@@ -187,6 +250,10 @@ def main(argv: list[str] | None = None) -> int:
             "default_pivot", "bottom-center"
         )
         ctx_text = replace_frontmatter_field(ctx_text, "pivot", default_pivot)
+        ctx_text = replace_frontmatter_field(ctx_text, "rig_archetype", rig_archetype)
+        ctx_text = replace_frontmatter_field(ctx_text, "rest_pose", rest_pose)
+        ctx_text = replace_frontmatter_field(ctx_text, "secondary_chains", json.dumps(chains))
+        ctx_text = replace_frontmatter_field(ctx_text, "sockets", json.dumps(sockets))
     ctx_path.write_text(ctx_text, encoding="utf-8", newline="\n")
 
     prompt_path = dest_dir / "01_brief" / "prompt.md"

@@ -27,8 +27,9 @@ CHUNK_BIN = 0x004E4942
 
 ARRAY_BUFFER = 34962
 ELEMENT_ARRAY_BUFFER = 34963
-FLOAT = 5126
+UNSIGNED_BYTE = 5121
 UNSIGNED_SHORT = 5123
+FLOAT = 5126
 
 
 def make_png_bytes(width: int, height: int, seed: int = 42, mode: str = "RGBA") -> bytes:
@@ -407,6 +408,257 @@ def build_standard_glb(
     return pack_glb(gltf, bytes(buf), magic=magic)
 
 
+def build_rigged_socketed_glb(
+    positions: list[tuple[float, float, float]],
+    normals: list[tuple[float, float, float]],
+    uvs: list[tuple[float, float]],
+    indices: list[int],
+    bones: list[tuple[str, int | None, tuple[float, float, float]]] | None = None,
+    joints_per_vertex: list[tuple[int, int, int, int]] | None = None,
+    weights_per_vertex: list[tuple[float, float, float, float]] | None = None,
+    sockets: list[dict[str, Any]] | None = None,
+    extra_unskinned_box: bool = False,
+    multi_skin: bool = False,
+    tex_size: tuple[int, int] | None = (64, 64),
+    seed: int = 200,
+) -> bytes:
+    """Build a valid glTF 2.0 GLB with optional skin/joints/weights and socket_* Empty nodes."""
+    buf = bytearray()
+    buffer_views: list[dict[str, Any]] = []
+    accessors: list[dict[str, Any]] = []
+
+    def append_bytes(data: bytes, target: int | None = None) -> int:
+        while len(buf) % 4 != 0:
+            buf.append(0)
+        offset = len(buf)
+        buf.extend(data)
+        bv: dict[str, Any] = {"buffer": 0, "byteOffset": offset, "byteLength": len(data)}
+        if target is not None:
+            bv["target"] = target
+        buffer_views.append(bv)
+        return len(buffer_views) - 1
+
+    def add_prim_buffers(
+        p_pos: list[tuple[float, float, float]],
+        p_norm: list[tuple[float, float, float]],
+        p_uv: list[tuple[float, float]],
+        p_idx: list[int],
+        p_joints: list[tuple[int, int, int, int]] | None,
+        p_weights: list[tuple[float, float, float, float]] | None,
+    ) -> dict[str, Any]:
+        pos_bv = append_bytes(b"".join(struct.pack("<3f", *p) for p in p_pos), ARRAY_BUFFER)
+        pos_acc = len(accessors)
+        accessors.append({
+            "bufferView": pos_bv,
+            "componentType": FLOAT,
+            "count": len(p_pos),
+            "type": "VEC3",
+            "min": [min(p[i] for p in p_pos) for i in range(3)],
+            "max": [max(p[i] for p in p_pos) for i in range(3)],
+        })
+
+        norm_bv = append_bytes(b"".join(struct.pack("<3f", *n) for n in p_norm), ARRAY_BUFFER)
+        norm_acc = len(accessors)
+        accessors.append({
+            "bufferView": norm_bv,
+            "componentType": FLOAT,
+            "count": len(p_norm),
+            "type": "VEC3",
+        })
+
+        uv_bv = append_bytes(b"".join(struct.pack("<2f", *uv) for uv in p_uv), ARRAY_BUFFER)
+        uv_acc = len(accessors)
+        accessors.append({
+            "bufferView": uv_bv,
+            "componentType": FLOAT,
+            "count": len(p_uv),
+            "type": "VEC2",
+        })
+
+        attrs: dict[str, int] = {
+            "POSITION": pos_acc,
+            "NORMAL": norm_acc,
+            "TEXCOORD_0": uv_acc,
+        }
+
+        if p_joints is not None:
+            j_bv = append_bytes(b"".join(struct.pack("<4B", *j) for j in p_joints), ARRAY_BUFFER)
+            j_acc = len(accessors)
+            accessors.append({
+                "bufferView": j_bv,
+                "componentType": UNSIGNED_BYTE,
+                "count": len(p_joints),
+                "type": "VEC4",
+            })
+            attrs["JOINTS_0"] = j_acc
+
+        if p_weights is not None:
+            w_bv = append_bytes(b"".join(struct.pack("<4f", *w) for w in p_weights), ARRAY_BUFFER)
+            w_acc = len(accessors)
+            accessors.append({
+                "bufferView": w_bv,
+                "componentType": FLOAT,
+                "count": len(p_weights),
+                "type": "VEC4",
+            })
+            attrs["WEIGHTS_0"] = w_acc
+
+        idx_bv = append_bytes(b"".join(struct.pack("<H", i) for i in p_idx), ELEMENT_ARRAY_BUFFER)
+        idx_acc = len(accessors)
+        accessors.append({
+            "bufferView": idx_bv,
+            "componentType": UNSIGNED_SHORT,
+            "count": len(p_idx),
+            "type": "SCALAR",
+        })
+
+        return {"attributes": attrs, "indices": idx_acc, "material": 0}
+
+    primitives = [
+        add_prim_buffers(positions, normals, uvs, indices, joints_per_vertex, weights_per_vertex)
+    ]
+    if extra_unskinned_box:
+        ep, en, eu, ei = box_geometry(0.15, 0.0, 0.4, 0.15)
+        ep_shifted = [(x + 0.35, y, z) for (x, y, z) in ep]
+        primitives.append(add_prim_buffers(ep_shifted, en, eu, ei, None, None))
+
+    images: list[dict[str, Any]] = []
+    textures: list[dict[str, Any]] = []
+    samplers: list[dict[str, Any]] = []
+    pbr: dict[str, Any] = {
+        "baseColorFactor": [0.65, 0.55, 0.45, 1.0],
+        "metallicFactor": 0.1,
+        "roughnessFactor": 0.7,
+    }
+    if tex_size is not None:
+        png_bytes = make_png_bytes(tex_size[0], tex_size[1], seed=seed)
+        img_bv = append_bytes(png_bytes, None)
+        images.append({"bufferView": img_bv, "mimeType": "image/png"})
+        samplers.append({"magFilter": 9729, "minFilter": 9987, "wrapS": 10497, "wrapT": 10497})
+        textures.append({"sampler": 0, "source": 0})
+        pbr["baseColorTexture"] = {"index": 0}
+
+    nodes: list[dict[str, Any]] = []
+    scene_nodes: list[int] = [0]
+
+    mesh_node: dict[str, Any] = {"name": "Mesh", "mesh": 0}
+    if bones:
+        mesh_node["skin"] = 0
+    nodes.append(mesh_node)
+
+    skins: list[dict[str, Any]] = []
+    joint_node_indices: list[int] = []
+    if bones:
+        bone_base_idx = len(nodes)
+        children_map: dict[int, list[int]] = {i: [] for i in range(len(bones))}
+        root_bone_local_indices: list[int] = []
+        for i, (bname, parent_i, wpos) in enumerate(bones):
+            if parent_i is not None:
+                children_map[parent_i].append(bone_base_idx + i)
+            else:
+                root_bone_local_indices.append(i)
+
+        ibm_bytes = bytearray()
+        for i, (bname, parent_i, wpos) in enumerate(bones):
+            if parent_i is not None:
+                pw = bones[parent_i][2]
+                local_t = [wpos[0] - pw[0], wpos[1] - pw[1], wpos[2] - pw[2]]
+            else:
+                local_t = [wpos[0], wpos[1], wpos[2]]
+            bnode: dict[str, Any] = {"name": bname}
+            if any(abs(v) > 1e-7 for v in local_t):
+                bnode["translation"] = local_t
+            if children_map[i]:
+                bnode["children"] = children_map[i]
+            nodes.append(bnode)
+            joint_node_indices.append(bone_base_idx + i)
+            # Column-major inverse bind matrix T(-wx, -wy, -wz)
+            ibm_bytes.extend(
+                struct.pack(
+                    "<16f",
+                    1.0, 0.0, 0.0, 0.0,
+                    0.0, 1.0, 0.0, 0.0,
+                    0.0, 0.0, 1.0, 0.0,
+                    -float(wpos[0]), -float(wpos[1]), -float(wpos[2]), 1.0,
+                )
+            )
+
+        for r_i in root_bone_local_indices:
+            scene_nodes.append(bone_base_idx + r_i)
+
+        ibm_bv = append_bytes(bytes(ibm_bytes), None)
+        ibm_acc = len(accessors)
+        accessors.append({
+            "bufferView": ibm_bv,
+            "componentType": FLOAT,
+            "count": len(bones),
+            "type": "MAT4",
+        })
+        skin_obj: dict[str, Any] = {
+            "name": "Armature",
+            "joints": joint_node_indices,
+            "inverseBindMatrices": ibm_acc,
+        }
+        skins.append(skin_obj)
+        if multi_skin:
+            skins.append(dict(skin_obj, name="Armature_2"))
+
+    for sock in sockets or []:
+        sname = sock["name"]
+        node_name = sname if sname.startswith("socket_") else f"socket_{sname}"
+        wpos = tuple(float(v) for v in sock.get("pos", (0.0, 0.0, 0.0)))
+        p_j = sock.get("parent_joint_idx")
+        if bones and p_j is not None and 0 <= p_j < len(joint_node_indices):
+            pw = bones[p_j][2]
+            local_pos = [wpos[0] - pw[0], wpos[1] - pw[1], wpos[2] - pw[2]]
+        else:
+            local_pos = list(wpos)
+        snode: dict[str, Any] = {
+            "name": node_name,
+            "translation": local_pos,
+        }
+        if sock.get("rot") is not None:
+            snode["rotation"] = [float(v) for v in sock["rot"]]
+        if sock.get("scale") is not None:
+            snode["scale"] = [float(v) for v in sock["scale"]]
+        if sock.get("extras") is not None:
+            snode["extras"] = sock["extras"]
+
+        s_idx = len(nodes)
+        nodes.append(snode)
+        p_j = sock.get("parent_joint_idx")
+        if p_j is not None and 0 <= p_j < len(joint_node_indices):
+            pnode = nodes[joint_node_indices[p_j]]
+            pnode.setdefault("children", []).append(s_idx)
+        else:
+            scene_nodes.append(s_idx)
+
+    while len(buf) % 4 != 0:
+        buf.append(0)
+
+    gltf: dict[str, Any] = {
+        "asset": {"version": "2.0", "generator": "asset-factory-build_fixtures"},
+        "scene": 0,
+        "scenes": [{"nodes": scene_nodes}],
+        "nodes": nodes,
+        "meshes": [{"primitives": primitives}],
+        "materials": [{"name": "Mat_0", "pbrMetallicRoughness": pbr}],
+        "accessors": accessors,
+        "bufferViews": buffer_views,
+        "buffers": [{"byteLength": len(buf)}],
+    }
+    if skins:
+        gltf["skins"] = skins
+    if images:
+        gltf["images"] = images
+    if textures:
+        gltf["textures"] = textures
+    if samplers:
+        gltf["samplers"] = samplers
+
+    return pack_glb(gltf, bytes(buf))
+
+
 def build_3d_fixtures() -> dict[str, Path]:
     written: dict[str, Path] = {}
 
@@ -513,6 +765,251 @@ def build_3d_fixtures() -> dict[str, Path]:
     # 15. bad_flipped_normals.glb (split-seam unit cube with front face winding/normals flipped)
     fn_pos, fn_norm, fn_uv, fn_idx = split_seam_box_geometry(0.5, 0.0, 1.0, 0.5, flip_front_face=True)
     save("bad_flipped_normals.glb", build_standard_glb(fn_pos, fn_norm, fn_uv, fn_idx, tex_size=(64, 64), seed=115))
+
+    # 16. good_rigged_char.glb (22-bone humanoid_core character, 1.8m tall, bottom-center, single skin)
+    char_pos, char_norm, char_uv, char_idx = box_geometry(0.25, 0.0, 1.8, 0.18)
+    humanoid_bones: list[tuple[str, int | None, tuple[float, float, float]]] = [
+        ("root", None, (0.0, 0.0, 0.0)),            # 0
+        ("hips", 0, (0.0, 0.92, 0.0)),              # 1
+        ("spine", 1, (0.0, 1.04, 0.0)),             # 2
+        ("chest", 2, (0.0, 1.22, 0.0)),             # 3
+        ("neck", 3, (0.0, 1.44, 0.0)),              # 4
+        ("head", 4, (0.0, 1.54, 0.0)),              # 5
+        ("shoulder_l", 3, (0.04, 1.40, 0.0)),       # 6
+        ("upper_arm_l", 6, (0.18, 1.41, 0.0)),      # 7
+        ("lower_arm_l", 7, (0.38, 1.22, 0.0)),      # 8
+        ("hand_l", 8, (0.56, 1.06, 0.0)),           # 9
+        ("shoulder_r", 3, (-0.04, 1.40, 0.0)),      # 10
+        ("upper_arm_r", 10, (-0.18, 1.41, 0.0)),    # 11
+        ("lower_arm_r", 11, (-0.38, 1.22, 0.0)),    # 12
+        ("hand_r", 12, (-0.56, 1.06, 0.0)),         # 13
+        ("thigh_l", 1, (0.095, 0.90, 0.0)),         # 14
+        ("shin_l", 14, (0.095, 0.47, 0.0)),         # 15
+        ("foot_l", 15, (0.095, 0.07, 0.0)),         # 16
+        ("toe_l", 16, (0.095, 0.015, 0.11)),        # 17
+        ("thigh_r", 1, (-0.095, 0.90, 0.0)),        # 18
+        ("shin_r", 18, (-0.095, 0.47, 0.0)),        # 19
+        ("foot_r", 19, (-0.095, 0.07, 0.0)),        # 20
+        ("toe_r", 20, (-0.095, 0.015, 0.11)),       # 21
+    ]
+    char_joints = [(1, 0, 0, 0) if y < 0.9 else (3, 5, 0, 0) for (_, y, _) in char_pos]
+    char_weights = [(1.0, 0.0, 0.0, 0.0) if y < 0.9 else (0.5, 0.5, 0.0, 0.0) for (_, y, _) in char_pos]
+    char_sockets = [
+        {
+            "name": "hand_r",
+            "pos": (-0.56, 1.06, 0.0),
+            "parent_joint_idx": 13,
+            "extras": {"socket_type": "equip", "mate_mode": "aligned", "handedness": "right"},
+        },
+        {
+            "name": "head_top",
+            "pos": (0.0, 1.80, 0.0),
+            "parent_joint_idx": 5,
+            "extras": {"socket_type": "equip", "mate_mode": "aligned", "handedness": "none"},
+        },
+    ]
+    save(
+        "good_rigged_char.glb",
+        build_rigged_socketed_glb(
+            char_pos,
+            char_norm,
+            char_uv,
+            char_idx,
+            bones=humanoid_bones,
+            joints_per_vertex=char_joints,
+            weights_per_vertex=char_weights,
+            sockets=char_sockets,
+            seed=201,
+        ),
+    )
+
+    # 17. good_socketed_sword.glb (static prop with grip_primary + fx_blade_tip sockets)
+    sw_pos, sw_norm, sw_uv, sw_idx = box_geometry(0.06, 0.0, 1.0, 0.03)
+    save(
+        "good_socketed_sword.glb",
+        build_rigged_socketed_glb(
+            sw_pos,
+            sw_norm,
+            sw_uv,
+            sw_idx,
+            sockets=[
+                {
+                    "name": "grip_primary",
+                    "pos": (0.0, 0.15, 0.0),
+                    "extras": {"socket_type": "grip", "mate_mode": "aligned", "provides": ["weapon"]},
+                },
+                {
+                    "name": "fx_blade_tip",
+                    "pos": (0.0, 0.98, 0.0),
+                    "extras": {"socket_type": "fx", "mate_mode": "aligned", "tags": ["vfx"]},
+                },
+            ],
+            seed=202,
+        ),
+    )
+
+    # 18. good_hinged_chest.glb (articulated_rigid 4-bone chest + interact_front socket)
+    ch_pos, ch_norm, ch_uv, ch_idx = box_geometry(0.45, 0.0, 0.8, 0.35)
+    chest_bones: list[tuple[str, int | None, tuple[float, float, float]]] = [
+        ("root", None, (0.0, 0.0, 0.0)),
+        ("body", 0, (0.0, 0.05, 0.0)),
+        ("lid", 1, (0.0, 0.45, -0.35)),
+        ("latch", 2, (0.0, 0.45, 0.35)),
+    ]
+    ch_joints = [(1, 0, 0, 0) if y < 0.45 else (2, 0, 0, 0) for (_, y, _) in ch_pos]
+    ch_weights = [(1.0, 0.0, 0.0, 0.0) for _ in ch_pos]
+    save(
+        "good_hinged_chest.glb",
+        build_rigged_socketed_glb(
+            ch_pos,
+            ch_norm,
+            ch_uv,
+            ch_idx,
+            bones=chest_bones,
+            joints_per_vertex=ch_joints,
+            weights_per_vertex=ch_weights,
+            sockets=[
+                {
+                    "name": "interact_front",
+                    "pos": (0.0, 0.4, 0.38),
+                    "extras": {"socket_type": "interact", "mate_mode": "aligned"},
+                }
+            ],
+            seed=203,
+        ),
+    )
+
+    # Helper simple 2-bone rig
+    two_bones: list[tuple[str, int | None, tuple[float, float, float]]] = [
+        ("root", None, (0.0, 0.0, 0.0)),
+        ("body", 0, (0.0, 0.5, 0.0)),
+    ]
+    two_j = [(1, 0, 0, 0) for _ in pos]
+    two_w = [(1.0, 0.0, 0.0, 0.0) for _ in pos]
+
+    # 19. bad_rig_multi_skin.glb
+    save(
+        "bad_rig_multi_skin.glb",
+        build_rigged_socketed_glb(
+            pos, norm, uv, idx, bones=two_bones, joints_per_vertex=two_j, weights_per_vertex=two_w, multi_skin=True, seed=204
+        ),
+    )
+
+    # 20. bad_rig_over_bones.glb (65 bones > 64 character max_bones)
+    over_bones: list[tuple[str, int | None, tuple[float, float, float]]] = [("root", None, (0.0, 0.0, 0.0))]
+    for b_i in range(1, 65):
+        over_bones.append((f"b_{b_i:02d}", b_i - 1, (0.0, 0.015 * b_i, 0.0)))
+    save(
+        "bad_rig_over_bones.glb",
+        build_rigged_socketed_glb(
+            char_pos,
+            char_norm,
+            char_uv,
+            char_idx,
+            bones=over_bones,
+            joints_per_vertex=[(1, 0, 0, 0) for _ in char_pos],
+            weights_per_vertex=[(1.0, 0.0, 0.0, 0.0) for _ in char_pos],
+            seed=205,
+        ),
+    )
+
+    # 21. bad_rig_long_bone_name.glb (> 31 bytes)
+    long_bones: list[tuple[str, int | None, tuple[float, float, float]]] = [
+        ("root", None, (0.0, 0.0, 0.0)),
+        ("this_bone_name_is_far_too_long_for_raylib_32_bytes", 0, (0.0, 0.5, 0.0)),
+    ]
+    save(
+        "bad_rig_long_bone_name.glb",
+        build_rigged_socketed_glb(
+            pos, norm, uv, idx, bones=long_bones, joints_per_vertex=two_j, weights_per_vertex=two_w, seed=206
+        ),
+    )
+
+    # 22. bad_rig_unnormalized_weights.glb (weights sum to 1.2)
+    bad_w_unnorm = [(0.6, 0.6, 0.0, 0.0) for _ in pos]
+    save(
+        "bad_rig_unnormalized_weights.glb",
+        build_rigged_socketed_glb(
+            pos, norm, uv, idx, bones=two_bones, joints_per_vertex=[(0, 1, 0, 0) for _ in pos], weights_per_vertex=bad_w_unnorm, seed=207
+        ),
+    )
+
+    # 23. bad_rig_unweighted_vert.glb (vertex 0 has zero weights)
+    bad_w_zero = [(0.0, 0.0, 0.0, 0.0)] + [(1.0, 0.0, 0.0, 0.0) for _ in pos[1:]]
+    save(
+        "bad_rig_unweighted_vert.glb",
+        build_rigged_socketed_glb(
+            pos, norm, uv, idx, bones=two_bones, joints_per_vertex=two_j, weights_per_vertex=bad_w_zero, seed=208
+        ),
+    )
+
+    # 24. bad_rig_unskinned_prim.glb (primitive 1 lacks JOINTS_0 / WEIGHTS_0)
+    left_pos, left_norm, left_uv, left_idx = box_geometry(0.15, 0.0, 1.0, 0.2)
+    left_pos = [(x - 0.25, y, z) for (x, y, z) in left_pos]
+    save(
+        "bad_rig_unskinned_prim.glb",
+        build_rigged_socketed_glb(
+            left_pos,
+            left_norm,
+            left_uv,
+            left_idx,
+            bones=two_bones,
+            joints_per_vertex=[(1, 0, 0, 0) for _ in left_pos],
+            weights_per_vertex=[(1.0, 0.0, 0.0, 0.0) for _ in left_pos],
+            extra_unskinned_box=True,
+            seed=209,
+        ),
+    )
+
+    # 25. bad_rig_neutral_bone.glb (forbidden bone name 'neutral_bone')
+    neut_bones: list[tuple[str, int | None, tuple[float, float, float]]] = [
+        ("root", None, (0.0, 0.0, 0.0)),
+        ("neutral_bone", 0, (0.0, 0.5, 0.0)),
+    ]
+    save(
+        "bad_rig_neutral_bone.glb",
+        build_rigged_socketed_glb(
+            pos, norm, uv, idx, bones=neut_bones, joints_per_vertex=two_j, weights_per_vertex=two_w, seed=210
+        ),
+    )
+
+    # 26. bad_socket_bad_parent.glb (valid static GLB with socket declaring nonexistent parent_bone)
+    save(
+        "bad_socket_bad_parent.glb",
+        build_rigged_socketed_glb(
+            pos,
+            norm,
+            uv,
+            idx,
+            sockets=[
+                {
+                    "name": "hand_r",
+                    "pos": (0.0, 0.5, 0.0),
+                    "extras": {"socket_type": "equip", "mate_mode": "aligned", "parent_bone": "nonexistent_bone"},
+                }
+            ],
+            seed=211,
+        ),
+    )
+
+    # 27. bad_socket_out_of_bounds.glb (socket at x=5.0m well outside 1m box + 0.30m margin)
+    save(
+        "bad_socket_out_of_bounds.glb",
+        build_rigged_socketed_glb(
+            pos,
+            norm,
+            uv,
+            idx,
+            sockets=[
+                {
+                    "name": "far_away",
+                    "pos": (5.0, 0.5, 0.0),
+                    "extras": {"socket_type": "mount", "mate_mode": "aligned"},
+                }
+            ],
+            seed=212,
+        ),
+    )
 
     return written
 

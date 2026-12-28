@@ -146,10 +146,26 @@ def _blender_main() -> int:
 
     kit.clear_scene()
     try:
-        kit.import_glb(args.input)
+        bpy.ops.import_scene.gltf(
+            filepath=str(args.input),
+            import_pack_images=True,
+            import_shading="NORMALS",
+            disable_bone_shape=True,
+        )
     except Exception as exc:
         print(f"fail: could not import GLB ({exc})", file=sys.stderr)
         return 1
+
+    # Remove any glTF_not_exported custom bone-shape helpers (e.g. Icosphere)
+    not_exported_col = bpy.data.collections.get("glTF_not_exported")
+    if not_exported_col is not None:
+        for helper_obj in list(not_exported_col.all_objects):
+            bpy.data.objects.remove(helper_obj, do_unlink=True)
+        bpy.data.collections.remove(not_exported_col)
+
+    for obj in list(bpy.context.scene.objects):
+        if obj.type in ("ARMATURE", "EMPTY"):
+            obj.hide_render = True
 
     meshes = kit.get_mesh_objects()
     if not meshes:
@@ -255,7 +271,7 @@ def _blender_main() -> int:
     shading.color_type = "TEXTURE"
     shading.background_type = "VIEWPORT"
     shading.background_color = (0.16, 0.17, 0.20)
-    shading.show_cavity = True
+    shading.show_cavity = False
 
     dist = radius * 3.1 + 0.35
     views = [

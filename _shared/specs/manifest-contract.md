@@ -17,11 +17,19 @@ Every exported asset under `exports/<profile>/<id>/` ships:
 | `stats` | `triangles, vertices, meshes, materials, max_texture_px, file_bytes` | `width, height, channels, has_alpha, file_bytes` | Exact validated counts |
 | `eval` | `{deterministic_pass, visual_checks_passed, visual_checks_total, attempts, human_approved}` | same | Audit summary |
 | `tags` | `string[]` | `string[]` | Search/pack metadata |
-| `extensions` | `{rig: null\|obj, animations: [], lods: [], sockets: []}` | same | Future-proof hooks |
+| `extensions` | `{rig: null\|obj, animations: [], lods: [], sockets: []}` | same | Rig, socket & future hooks |
+
+## `extensions.rig` & `extensions.sockets[]`
+
+See [3d-rig-socket-rules.md](3d-rig-socket-rules.md) and [asset-manifest.schema.json](../schemas/asset-manifest.schema.json) for full field definitions and Raylib socket mating math.
+
+- **Static un-socketed assets**: keep `extensions.rig: null` and `extensions.sockets: []`.
+- **Rigged assets**: `extensions.rig` records `archetype`, `rest_pose`, `bone_count`, `max_influences_per_vertex`, `root_bone`, `secondary_chains`, `foliage_mode`, `bake_socket_bones`, and `bones[]` (`name`, `index` matching `gltf.skins[0].joints` order, `parent`, `head_yup`, `tail_yup`). `foliage_vertex_wind` emits `bone_count: 0`, `root_bone: null`, `bones: []`, `max_influences_per_vertex: 0`.
+- **Socketed assets**: `extensions.sockets[]` records each socket's `name`, `gltf_node` (`"socket_<name>"` or `null` when `socket_storage = "manifest_only"`), `type`, `mate_mode` (`"aligned"` | `"opposing"`), `handedness`, `parent_bone`, `model_bind` (`position`, `rotation_quat` `[x,y,z,w]`, `scale`), optional `bone_local`, `accepts`, `provides`, `snap_group`, `snap_roll_step_deg`, and `tags`.
 
 ## C++/Raylib Loader Expectations
 
-- Load `<id>.glb` directly with Raylib `LoadModel(...)` (all textures embedded, transforms applied, indices `<= 65535`, zero Draco/Meshopt/KTX2).
+- Load `<id>.glb` directly with Raylib `LoadModel(...)` (all textures embedded, transforms applied, single skin `<= max_bones`, indices `<= 65535`, zero Draco/Meshopt/KTX2).
 - Load `<id>.png` directly with `LoadTexture(...)`.
 - Games may copy or symlink `exports/<profile>/<id>/` into their own asset tree; never read back into the factory's working `assets/` folder.
-- Future rigging, animations, LODs, and attachment sockets append under `extensions` without breaking v1.0.0 loaders.
+- Resolve attachment sockets from `manifest.json` `extensions.sockets[]` (`model_bind` + `parent_bone` index into `extensions.rig.bones`) or matching `socket_*` glTF nodes without breaking v1.0.0 static loaders.

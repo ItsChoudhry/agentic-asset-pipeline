@@ -17,6 +17,24 @@ Turn loose creative requests into crisp, bounded production briefs without over-
    - 3D: `pivot` (`bottom-center` default) and `target_dimensions_m` (`[x, y, z]`) or `target_height_m`.
    - 2D: `target_size_px` (`[w, h]`), pixel-art vs painted, transparency requirement (`sprite`/`ui` = alpha, `tile` = opaque/POT).
 3. **Visual & Material Spec** (`01_brief/prompt.md`): silhouette cues, part breakdown, material/roughness/metallic palette, and any `01_brief/inspos/` filenames.
+4. **Rigging & Sockets** (`3d` only, in `CONTEXT.md` + `01_brief/prompt.md`): `rig_archetype`, `rest_pose`, `secondary_chains`, and `sockets`.
+
+## Rig & Socket Inference (3D)
+
+Infer rig & socket defaults from the prompt and `01_brief/inspos/` without over-asking; confirm in the brief summary:
+
+| Prompt / Inspo Cues | `rig_archetype` | `rest_pose` / `secondary_chains` | Inferred `sockets` |
+|---|---|---|---|
+| Biped hero, knight, NPC, enemy | `humanoid_core` (or `humanoid_fingers` if close-up hands) | `a_pose` (or `t_pose`); add `cape`/`tail`/`hair` if shown | `hand_r`, `hand_l`, `head_top`, `back_weapon` |
+| Quadruped, bird/dragon, mech, slime | `quadruped`, `winged_biped`, `mech`, `squash_stretch` | `rest` (`wings`/`tail` chains if present) | `mount_saddle` / `fx_*` / `aim_*` as needed |
+| Handheld weapon, tool, shield | `none` | `rest` | `grip_primary` (+ `fx_blade_tip`, `holster_anchor`) |
+| Chest, door, lever, wagon | `articulated_rigid` / `vehicle` | `rest` | `interact_front`, `fx_loot` / `seat_driver` |
+| Windmill, waterwheel, drawbridge | `kinetic_structure` | `rest` | `interact_door`, `snap_*` / `fx_*` |
+| Grass, shrubs, standard trees | `foliage_vertex_wind` *(default `COLOR_0` wind)* | `rest`, `[]` | `mount_base` |
+| Hero / choppable / interactive tree | `foliage_bones` | `rest`, `[]` | `mount_base`, `interact_trunk` |
+| Modular wall, floor tile, fence | `none` | `rest` | `snap_east`, `snap_west` (`snap_north`/`south`, `mount_*`) |
+
+**Cross-asset pack mating**: Align socket names and types across pack members—e.g. character `hand_r` (`equip`, `aligned`) ↔ weapon `grip_primary` (`grip`, `aligned`), and modular kit `snap_east` ↔ `snap_west` (`snap`, `opposing` with `+Z` outward normal and matching grid width). Pass `--rig`, `--rest-pose`, `--chains`, and `--sockets` to `new_asset.py` to pre-populate `CONTEXT.md`.
 
 ## Guardrails
 

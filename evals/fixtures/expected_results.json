@@ -106,6 +106,92 @@
       "expected_pass": false,
       "expected_failed_rules": ["MESH_HYGIENE_NORMALS"]
     },
+    "good_rigged_char.glb": {
+      "kind": "3d",
+      "category": "character",
+      "profile": "default-lowpoly",
+      "rig_archetype": "humanoid_core",
+      "expected_pass": true,
+      "expected_failed_rules": []
+    },
+    "good_socketed_sword.glb": {
+      "kind": "3d",
+      "category": "prop",
+      "profile": "default-lowpoly",
+      "expected_pass": true,
+      "expected_failed_rules": []
+    },
+    "good_hinged_chest.glb": {
+      "kind": "3d",
+      "category": "prop",
+      "profile": "default-lowpoly",
+      "rig_archetype": "articulated_rigid",
+      "expected_pass": true,
+      "expected_failed_rules": []
+    },
+    "bad_rig_multi_skin.glb": {
+      "kind": "3d",
+      "category": "prop",
+      "profile": "default-lowpoly",
+      "expected_pass": false,
+      "expected_failed_rules": ["RIG_SINGLE_SKIN"]
+    },
+    "bad_rig_over_bones.glb": {
+      "kind": "3d",
+      "category": "character",
+      "profile": "default-lowpoly",
+      "expected_pass": false,
+      "expected_failed_rules": ["RIG_BONE_BUDGET"]
+    },
+    "bad_rig_long_bone_name.glb": {
+      "kind": "3d",
+      "category": "prop",
+      "profile": "default-lowpoly",
+      "expected_pass": false,
+      "expected_failed_rules": ["RIG_BONE_NAMES_RAYLIB"]
+    },
+    "bad_rig_unnormalized_weights.glb": {
+      "kind": "3d",
+      "category": "prop",
+      "profile": "default-lowpoly",
+      "expected_pass": false,
+      "expected_failed_rules": ["RIG_WEIGHT_NORMALIZED"]
+    },
+    "bad_rig_unweighted_vert.glb": {
+      "kind": "3d",
+      "category": "prop",
+      "profile": "default-lowpoly",
+      "expected_pass": false,
+      "expected_failed_rules": ["RIG_WEIGHT_NORMALIZED"]
+    },
+    "bad_rig_unskinned_prim.glb": {
+      "kind": "3d",
+      "category": "prop",
+      "profile": "default-lowpoly",
+      "expected_pass": false,
+      "expected_failed_rules": ["RIG_ALL_PRIMITIVES_SKINNED"]
+    },
+    "bad_rig_neutral_bone.glb": {
+      "kind": "3d",
+      "category": "prop",
+      "profile": "default-lowpoly",
+      "expected_pass": false,
+      "expected_failed_rules": ["RIG_BONE_NAMES_RAYLIB"]
+    },
+    "bad_socket_bad_parent.glb": {
+      "kind": "3d",
+      "category": "prop",
+      "profile": "default-lowpoly",
+      "expected_pass": false,
+      "expected_failed_rules": ["SOCKET_PARENT_EXISTS"]
+    },
+    "bad_socket_out_of_bounds.glb": {
+      "kind": "3d",
+      "category": "prop",
+      "profile": "default-lowpoly",
+      "expected_pass": false,
+      "expected_failed_rules": ["SOCKET_BOUNDS_SANITY"]
+    },
     "good_sprite.png": {
       "kind": "2d",
       "category": "sprite",

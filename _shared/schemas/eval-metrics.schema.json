@@ -81,7 +81,18 @@
         "width": { "type": "integer", "minimum": 0 },
         "height": { "type": "integer", "minimum": 0 },
         "channels": { "type": "integer", "minimum": 0 },
-        "has_alpha": { "type": "boolean" }
+        "has_alpha": { "type": "boolean" },
+        "bone_count": { "type": "integer", "minimum": 0 },
+        "socket_count": { "type": "integer", "minimum": 0 },
+        "has_vertex_color": { "type": "boolean" }
+      }
+    },
+    "extensions_preview": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "rig": { "type": ["object", "null"] },
+        "sockets": { "type": "array", "items": { "type": "object" } }
       }
     }
   },

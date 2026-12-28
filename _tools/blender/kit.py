@@ -12,7 +12,10 @@ from typing import Any
 
 import bmesh
 import bpy
-from mathutils import Vector
+from mathutils import Matrix, Quaternion, Vector
+
+_P_BLENDER_TO_YUP = Matrix.Rotation(-math.pi / 2.0, 4, "X")
+_P_YUP_TO_BLENDER = Matrix.Rotation(math.pi / 2.0, 4, "X")
 
 
 def find_repo_root() -> Path:
@@ -137,9 +140,84 @@ def clear_scene() -> None:
     bpy.ops.wm.read_factory_settings(use_empty=True)
 
 
+def _is_gltf_not_exported(obj: bpy.types.Object) -> bool:
+    cols = list(getattr(obj, "users_collection", []))
+    if not cols:
+        return False
+    return all(c.name == "glTF_not_exported" or c.name.startswith("glTF_not_exported") for c in cols)
+
+
+def _remove_gltf_not_exported() -> None:
+    for col in list(bpy.data.collections):
+        if col.name == "glTF_not_exported" or col.name.startswith("glTF_not_exported"):
+            for obj in list(col.objects):
+                if _is_gltf_not_exported(obj):
+                    bpy.data.objects.remove(obj, do_unlink=True)
+                else:
+                    col.objects.unlink(obj)
+            if len(col.objects) == 0:
+                bpy.data.collections.remove(col)
+
+
 def get_mesh_objects(scene: bpy.types.Scene | None = None) -> list[bpy.types.Object]:
     sc = scene or bpy.context.scene
-    return [obj for obj in sc.objects if obj.type == "MESH"]
+    return [obj for obj in sc.objects if obj.type == "MESH" and not _is_gltf_not_exported(obj)]
+
+
+def get_armature_objects(scene: bpy.types.Scene | None = None) -> list[bpy.types.Object]:
+    sc = scene or bpy.context.scene
+    return [obj for obj in sc.objects if obj.type == "ARMATURE" and not _is_gltf_not_exported(obj)]
+
+
+def get_socket_objects(scene: bpy.types.Scene | None = None) -> list[bpy.types.Object]:
+    sc = scene or bpy.context.scene
+    return [
+        obj
+        for obj in sc.objects
+        if obj.type == "EMPTY" and obj.name.startswith("socket_") and not _is_gltf_not_exported(obj)
+    ]
+
+
+def blender_to_yup_pos(v: Vector | tuple[float, float, float] | list[float]) -> Vector:
+    """Convert Blender Z-up position (x, y, z) to glTF +Y-up position (x, z, -y)."""
+    return Vector((float(v[0]), float(v[2]), -float(v[1])))
+
+
+def yup_to_blender_pos(v: Vector | tuple[float, float, float] | list[float]) -> Vector:
+    """Convert glTF +Y-up position (x, y, z) to Blender Z-up position (x, -z, y)."""
+    return Vector((float(v[0]), -float(v[2]), float(v[1])))
+
+
+def blender_to_yup_mat(m: Matrix) -> Matrix:
+    """Apply similarity transform P * M * P^-1 with P = R_X(-pi/2)."""
+    return _P_BLENDER_TO_YUP @ m.to_4x4() @ _P_YUP_TO_BLENDER
+
+
+def yup_to_blender_mat(m: Matrix) -> Matrix:
+    """Apply inverse similarity transform P^-1 * M * P with P = R_X(-pi/2)."""
+    return _P_YUP_TO_BLENDER @ m.to_4x4() @ _P_BLENDER_TO_YUP
+
+
+def blender_to_yup_quat(
+    q: Quaternion | tuple[float, float, float, float] | list[float],
+) -> list[float]:
+    """Convert Blender Quaternion((w, x, y, z)) to glTF [x, y, z, w] in +Y-up basis."""
+    qb = q.copy() if isinstance(q, Quaternion) else Quaternion((float(q[0]), float(q[1]), float(q[2]), float(q[3])))
+    qb.normalize()
+    return [float(qb.x), float(qb.z), float(-qb.y), float(qb.w)]
+
+
+def yup_to_blender_quat(
+    q: tuple[float, float, float, float] | list[float] | Quaternion,
+) -> Quaternion:
+    """Convert glTF [x, y, z, w] in +Y-up basis to Blender Quaternion((w, x, y, z))."""
+    if isinstance(q, Quaternion):
+        qx, qy, qz, qw = q.x, q.y, q.z, q.w
+    else:
+        qx, qy, qz, qw = float(q[0]), float(q[1]), float(q[2]), float(q[3])
+    qb = Quaternion((qw, qx, -qz, qy))
+    qb.normalize()
+    return qb
 
 
 def create_pbr_material(
@@ -311,43 +389,134 @@ def import_glb(filepath: str | Path) -> None:
         filepath=str(filepath),
         import_pack_images=True,
         import_shading="NORMALS",
+        disable_bone_shape=True,
     )
+    _remove_gltf_not_exported()
+    bpy.context.view_layer.update()
+
+
+def _expand_export_selection(objects: list[bpy.types.Object]) -> list[bpy.types.Object]:
+    """Include associated armatures and socket_* children so skinning/sockets are never dropped."""
+    selected: list[bpy.types.Object] = []
+    seen: set[int] = set()
+
+    def _add(obj: bpy.types.Object | None) -> None:
+        if obj is None or _is_gltf_not_exported(obj):
+            return
+        oid = obj.as_pointer()
+        if oid not in seen:
+            seen.add(oid)
+            selected.append(obj)
+
+    for obj in objects:
+        _add(obj)
+
+    # Pull in parent armatures and Armature modifier target armatures
+    changed = True
+    while changed:
+        changed = False
+        for obj in list(selected):
+            if obj.parent is not None and obj.parent.type == "ARMATURE":
+                if obj.parent.as_pointer() not in seen:
+                    _add(obj.parent)
+                    changed = True
+            for mod in getattr(obj, "modifiers", ()):
+                if mod.type == "ARMATURE" and getattr(mod, "object", None) is not None:
+                    if mod.object.as_pointer() not in seen:
+                        _add(mod.object)
+                        changed = True
+        # Pull in socket_* Empty children of selected armatures/meshes
+        for cand in bpy.context.scene.objects:
+            if (
+                cand.type == "EMPTY"
+                and cand.name.startswith("socket_")
+                and not _is_gltf_not_exported(cand)
+                and cand.parent is not None
+                and cand.parent.as_pointer() in seen
+                and cand.as_pointer() not in seen
+            ):
+                _add(cand)
+                changed = True
+
+    return selected
 
 
 def export_glb(
     filepath: str | Path,
     objects: list[bpy.types.Object] | None = None,
+    rigged: bool | None = None,
 ) -> None:
     """Export scene or specified objects as Raylib-compatible GLB in Blender 5.3."""
     out_path = Path(filepath)
     out_path.parent.mkdir(parents=True, exist_ok=True)
+    _remove_gltf_not_exported()
+
+    if bpy.context.active_object is not None and bpy.context.active_object.mode != "OBJECT":
+        bpy.ops.object.mode_set(mode="OBJECT")
+
     use_sel = objects is not None
     if objects is not None:
+        export_objs = _expand_export_selection(list(objects))
         bpy.ops.object.select_all(action="DESELECT")
-        for obj in objects:
+        for obj in export_objs:
             obj.select_set(True)
-        if objects:
-            bpy.context.view_layer.objects.active = objects[0]
+        if export_objs:
+            bpy.context.view_layer.objects.active = export_objs[0]
+    else:
+        export_objs = [o for o in bpy.context.scene.objects if not _is_gltf_not_exported(o)]
 
-    bpy.ops.export_scene.gltf(
-        filepath=str(out_path),
-        use_selection=use_sel,
-        export_format="GLB",
-        export_yup=True,
-        export_apply=True,
-        export_draco_mesh_compression_enable=False,
-        export_meshopt_compression_enable=False,
-        export_use_gltfpack=False,
-        export_use_ktx_compression=False,
-        export_image_format="AUTO",
-        export_texcoords=True,
-        export_normals=True,
-        export_materials="EXPORT",
-        export_morph=False,
-        export_animations=False,
-        export_cameras=False,
-        export_lights=False,
-    )
+    if rigged is None:
+        rigged = any(o.type == "ARMATURE" for o in export_objs) or any(
+            m.type == "ARMATURE" and getattr(m, "object", None) is not None
+            for o in export_objs
+            if o.type == "MESH"
+            for m in o.modifiers
+        )
+
+    common_kwargs: dict[str, Any] = {
+        "filepath": str(out_path),
+        "use_selection": use_sel,
+        "export_format": "GLB",
+        "export_yup": True,
+        "export_extras": True,
+        "export_vertex_color": "ACTIVE",
+        "export_active_vertex_color_when_no_material": True,
+        "export_draco_mesh_compression_enable": False,
+        "export_meshopt_compression_enable": False,
+        "export_use_gltfpack": False,
+        "export_use_ktx_compression": False,
+        "export_image_format": "AUTO",
+        "export_texcoords": True,
+        "export_normals": True,
+        "export_materials": "EXPORT",
+        "export_morph": False,
+        "export_animations": False,
+        "export_cameras": False,
+        "export_lights": False,
+    }
+
+    if rigged:
+        common_kwargs.update(
+            {
+                "export_apply": False,
+                "export_skins": True,
+                "export_all_influences": False,
+                "export_influence_nb": 4,
+                "export_def_bones": True,
+                "export_rest_position_armature": True,
+                "export_armature_object_remove": False,
+                "export_leaf_bone": False,
+            }
+        )
+    else:
+        common_kwargs.update(
+            {
+                "export_apply": True,
+                "export_skins": False,
+            }
+        )
+
+    bpy.ops.export_scene.gltf(**common_kwargs)
 
 
 def main(argv: list[str] | None = None) -> int:

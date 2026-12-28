@@ -13,8 +13,8 @@ One job: verify `assets/{id}/01_brief/` contains a complete, unambiguous 3D brie
 Do NOT load: `02_generate/`, `03_normalize/`, `04_eval/`, `_shared/schemas/`, or files outside this repository.
 
 ## Process
-1. Confirm `assets/<id>/CONTEXT.md` sets `kind: 3d`, valid `category` (`prop|character|environment`), `profile`, `pivot`, and `target_dimensions_m`.
-2. Ensure `01_brief/prompt.md` follows `references/brief-guide.md` (silhouette, sub-parts, materials, roughness/metallic notes, scale).
+1. Confirm `assets/<id>/CONTEXT.md` sets `kind: 3d`, valid `category` (`prop|character|environment`), `profile`, `pivot`, `target_dimensions_m`, and locks `rig_archetype`, `rest_pose`, `secondary_chains`, and `sockets`.
+2. Ensure `01_brief/prompt.md` follows `references/brief-guide.md` (silhouette, sub-parts, materials, rigging/wind motion, sockets/attachments, scale).
 3. Place any reference images in `01_brief/inspos/` and optional `01_brief/concept.png`.
 
 ## Outputs

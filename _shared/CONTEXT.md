@@ -9,9 +9,10 @@ Stable cross-pipeline L3 references. Load only the specific profile, spec, rubri
 
 ## Specifications (`specs/`)
 
-- [3d-raylib-rules.md](specs/3d-raylib-rules.md) — Coordinate system (`+Y` up, `+Z` forward, meters), GLB/cgltf constraints, and all 15 3D/GLTF rule IDs.
+- [3d-raylib-rules.md](specs/3d-raylib-rules.md) — Coordinate system (`+Y` up, `+Z` forward, meters), GLB/cgltf constraints, and all 15 base 3D/GLTF rule IDs.
+- [3d-rig-socket-rules.md](specs/3d-rig-socket-rules.md) — Rigging, vertex-wind, and socket constraints, archetypes, socket taxonomy, mating math, and 13 `RIG_*` / `SOCKET_*` rule IDs.
 - [2d-raylib-rules.md](specs/2d-raylib-rules.md) — PNG color modes, POT/dimensions, alpha fringe, content coverage, and all 4 2D rule IDs.
-- [manifest-contract.md](specs/manifest-contract.md) — C++/Raylib consumption contract for `exports/<profile>/<id>/manifest.json` and future `extensions`.
+- [manifest-contract.md](specs/manifest-contract.md) — C++/Raylib consumption contract for `exports/<profile>/<id>/manifest.json` and `extensions` (`rig`, `sockets`).
 
 ## Evaluation & Iteration (`evals/`)
 
