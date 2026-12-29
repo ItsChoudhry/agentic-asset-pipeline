@@ -227,14 +227,39 @@ def _run_mia_job(repo_dir: Path, venv_py: Path, job: dict[str, Any]) -> Path:
     env = os.environ.copy()
     env["MPLBACKEND"] = "Agg"
 
-    # Ensure Mixamo bones.fbx template is present using bundled public Mixamo armature if HF dataset is gated
+    # Ensure Mixamo bones.fbx & bones_vroid.fbx templates exist using bundled public Mixamo armature
     bones_fbx = repo_dir / "data" / "Mixamo" / "bones.fbx"
+    bones_vroid_fbx = repo_dir / "data" / "Mixamo" / "bones_vroid.fbx"
     if not bones_fbx.is_file():
         bones_fbx.parent.mkdir(parents=True, exist_ok=True)
         bundled_mixamo = repo_dir / "data" / "Standard Run.fbx"
         if bundled_mixamo.is_file():
             shutil.copy2(bundled_mixamo, bones_fbx)
             _log(f"Populated {bones_fbx} from bundled Mixamo skeleton {bundled_mixamo.name}")
+    if bones_fbx.is_file() and not bones_vroid_fbx.is_file():
+        synth = (
+            "import bpy\n"
+            "bpy.ops.wm.read_factory_settings(use_empty=True)\n"
+            f"bpy.ops.import_scene.fbx(filepath={str(bones_fbx)!r})\n"
+            "arm = [o for o in bpy.data.objects if o.type == 'ARMATURE'][0]\n"
+            "bpy.context.view_layer.objects.active = arm\n"
+            "bpy.ops.object.mode_set(mode='EDIT')\n"
+            "eb = arm.data.edit_bones\n"
+            "head = eb.get('mixamorig:Head') or eb[0]\n"
+            "hips = eb.get('mixamorig:Hips') or eb[0]\n"
+            "for en, dx in (('mixamorig:LRabbitEar2', 0.05), ('mixamorig:RRabbitEar2', -0.05)):\n"
+            "    if en not in eb:\n"
+            "        b = eb.new(en); b.parent = head; b.head = head.tail; b.tail = (head.tail.x + dx, head.tail.y, head.tail.z + 0.15)\n"
+            "prev = hips\n"
+            "for i in range(1, 6):\n"
+            "    tn = f'mixamorig:FoxTail{i}'\n"
+            "    if tn not in eb:\n"
+            "        b = eb.new(tn); b.parent = prev; b.head = prev.tail if i > 1 else hips.head; b.tail = (b.head.x, b.head.y + 0.1, b.head.z - 0.05); prev = b\n"
+            "bpy.ops.object.mode_set(mode='OBJECT')\n"
+            f"bpy.ops.export_scene.fbx(filepath={str(bones_vroid_fbx)!r}, add_leaf_bones=False)\n"
+        )
+        _run([str(venv_py), "-c", synth], cwd=repo_dir, env=env)
+        _log(f"Synthesized {bones_vroid_fbx} for unused ADDITIONAL_JOINTS import")
 
     driver = (
         "import sys, os, shutil\n"
