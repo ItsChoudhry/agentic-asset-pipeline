@@ -176,12 +176,22 @@ def _setup_momask() -> tuple[Path, Path]:
             "git+https://github.com/openai/CLIP.git",
         ]
     )
+    # Patch obsolete numpy.core.umath_tests import in visualization/Animation.py on NumPy 1.26+
+    anim_py = repo_dir / "visualization" / "Animation.py"
+    if anim_py.is_file():
+        txt = anim_py.read_text(encoding="utf-8")
+        if "import numpy.core.umath_tests" in txt:
+            anim_py.write_text(
+                txt.replace("import numpy.core.umath_tests as ut", "ut = None"),
+                encoding="utf-8",
+            )
     # Download official pretrained checkpoints via repo helper script if present
-    dl_sh = repo_dir / "prepare" / "download_model.sh"
-    if dl_sh.is_file():
-        env = os.environ.copy()
-        env["PATH"] = f"{venv_dir / 'bin'}:{env.get('PATH', '')}"
-        _run(["bash", str(dl_sh)], cwd=repo_dir, env=env)
+    for dl_name in ("download_model.sh", "download_glove.sh", "download_evaluator.sh"):
+        dl_sh = repo_dir / "prepare" / dl_name
+        if dl_sh.is_file() and dl_name == "download_model.sh":
+            env = os.environ.copy()
+            env["PATH"] = f"{venv_dir / 'bin'}:{env.get('PATH', '')}"
+            _run(["bash", str(dl_sh)], cwd=repo_dir, env=env)
     marker.write_text("ok\n", encoding="utf-8")
     return repo_dir, venv_py
 
@@ -326,23 +336,37 @@ def _run_momask_job(repo_dir: Path, venv_py: Path, job: dict[str, Any]) -> Path:
     work_dir = out_json.parent / f"momask_seed_{seed}"
     work_dir.mkdir(parents=True, exist_ok=True)
 
+    # Patch obsolete numpy.core.umath_tests import if still present
+    anim_py = repo_dir / "visualization" / "Animation.py"
+    if anim_py.is_file():
+        txt = anim_py.read_text(encoding="utf-8")
+        if "import numpy.core.umath_tests" in txt:
+            anim_py.write_text(
+                txt.replace("import numpy.core.umath_tests as ut", "ut = None"),
+                encoding="utf-8",
+            )
+    # Ensure MoMask pretrained checkpoints exist
+    if not (repo_dir / "checkpoints" / "t2m").is_dir():
+        dl_sh = repo_dir / "prepare" / "download_model.sh"
+        if dl_sh.is_file():
+            dl_env = os.environ.copy()
+            dl_env["PATH"] = f"{venv_py.parent}:{dl_env.get('PATH', '')}"
+            _run(["bash", str(dl_sh)], cwd=repo_dir, env=dl_env)
+
     env = os.environ.copy()
     env["MPLBACKEND"] = "Agg"
 
-    _run(
-        [
-            str(venv_py),
-            "gen_t2m.py",
-            "--gpu_id", "0",
-            "--ext", f"af_seed_{seed}",
-            "--text_prompt", prompt,
-            "--motion_length", str(motion_len),
-            "--seed", str(seed),
-            "--out_dir", str(work_dir),
-        ],
-        cwd=repo_dir,
-        env=env,
+    # Run gen_t2m.py with NumPy 1.26 legacy alias shim (np.float/np.int/np.bool)
+    shim = (
+        "import sys, runpy, numpy as np\n"
+        "for k, v in (('float', float), ('int', int), ('bool', bool), ('complex', complex)):\n"
+        "    if not hasattr(np, k): setattr(np, k, v)\n"
+        f"sys.argv = ['gen_t2m.py', '--gpu_id', '0', '--ext', 'af_seed_{seed}', "
+        f"'--text_prompt', {prompt!r}, '--motion_length', {str(motion_len)!r}, "
+        f"'--seed', {str(seed)!r}, '--out_dir', {str(work_dir)!r}]\n"
+        "runpy.run_path('gen_t2m.py', run_name='__main__')\n"
     )
+    _run([str(venv_py), "-c", shim], cwd=repo_dir, env=env)
     npys = list(work_dir.glob("**/*.npy"))
     if not npys:
         raise FileNotFoundError(f"MoMask produced no .npy joint array under {work_dir}")

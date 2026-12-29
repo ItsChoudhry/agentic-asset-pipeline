@@ -64,6 +64,29 @@ SMPL_TO_TARGET_CANDIDATES: dict[str, tuple[str, ...]] = {
 }
 
 
+# Parent->child joint pairs in SMPL-22 for direct 3D-position-to-bone-direction retargeting
+SMPL_BONE_DIRECTION_CHILDREN: dict[str, str] = {
+    "spine1": "spine2",
+    "spine2": "spine3",
+    "spine3": "neck",
+    "neck": "head",
+    "left_shoulder": "left_elbow",
+    "left_elbow": "left_wrist",
+    "right_shoulder": "right_elbow",
+    "right_elbow": "right_wrist",
+    "left_hip": "left_knee",
+    "left_knee": "left_ankle",
+    "left_ankle": "left_foot",
+    "right_hip": "right_knee",
+    "right_knee": "right_ankle",
+    "right_ankle": "right_foot",
+}
+
+
+def _yup_to_blender_vec(p_yup: Any) -> Vector:
+    return Vector((float(p_yup[0]), float(-p_yup[2]), float(p_yup[1])))
+
+
 def _resolve_bone_map(arm_obj: bpy.types.Object) -> dict[str, str]:
     lower_to_real = {b.name.lower(): b.name for b in arm_obj.data.bones}
     mapping: dict[str, str] = {}
@@ -225,12 +248,15 @@ def main(argv: list[str] | None = None) -> int:
     fps = float(motion.get("fps", 30.0))
     frame_count = int(motion.get("frame_count", 0))
     rot_aa = motion.get("joint_rotations_aa") or {}
+    jpos_yup = motion.get("joint_positions_yup") or {}
     root_transl = motion.get("root_translation") or []
     if frame_count <= 1:
         if root_transl:
             frame_count = len(root_transl)
         elif rot_aa:
             frame_count = len(next(iter(rot_aa.values())))
+        elif jpos_yup:
+            frame_count = len(next(iter(jpos_yup.values())))
     if frame_count <= 1:
         print("fail: motion_track.json contains < 2 frames", file=sys.stderr)
         return 1
@@ -281,23 +307,32 @@ def main(argv: list[str] | None = None) -> int:
             arr = _smooth_track_savgol_like(arr, window=args.smooth_window)
         smoothed_rot[s_name] = arr
 
+    smoothed_pos: dict[str, np.ndarray] = {}
+    for s_name, vals in jpos_yup.items():
+        arr = np.asarray(vals, dtype=np.float64)
+        if args.smooth_window >= 3 and arr.shape[0] >= args.smooth_window:
+            arr = _smooth_track_savgol_like(arr, window=args.smooth_window)
+        smoothed_pos[s_name] = arr
+
     bpy.context.view_layer.objects.active = arm_obj
     bpy.ops.object.mode_set(mode="POSE")
 
     hips_target = bone_map.get("pelvis")
+    use_pos_fallback = (not smoothed_rot) and bool(smoothed_pos)
+
+    # Topological order of mapped bones for clean parent->child world direction solving
+    def _bone_depth(b_name: str) -> int:
+        b = arm_obj.data.bones[b_name]
+        d = 0
+        while b.parent is not None:
+            d += 1
+            b = b.parent
+        return d
+
+    ordered_pairs = sorted(bone_map.items(), key=lambda kv: _bone_depth(kv[1]))
+
     for f_idx in range(frame_count):
         frame_no = f_idx + 1
-        for s_name, t_name in bone_map.items():
-            pb = arm_obj.pose.bones[t_name]
-            pb.rotation_mode = "QUATERNION"
-            if s_name in smoothed_rot and f_idx < smoothed_rot[s_name].shape[0]:
-                q_world_delta = _aa_to_quat_blender(smoothed_rot[s_name][f_idx])
-                # Map world-space delta cleanly into bone local rest basis
-                b_rot = pb.bone.matrix_local.to_quaternion()
-                q_local = b_rot.inverted() @ q_world_delta @ b_rot
-                pb.rotation_quaternion = q_local.normalized()
-                pb.keyframe_insert(data_path="rotation_quaternion", frame=frame_no)
-
         if hips_target and transl_arr is not None and f_idx < transl_arr.shape[0]:
             h_pb = arm_obj.pose.bones[hips_target]
             tx, ty, tz = transl_arr[f_idx]
@@ -305,6 +340,61 @@ def main(argv: list[str] | None = None) -> int:
             rest_inv = h_pb.bone.matrix_local.to_3x3().inverted()
             h_pb.location = rest_inv @ world_d
             h_pb.keyframe_insert(data_path="location", frame=frame_no)
+
+        if not use_pos_fallback:
+            for s_name, t_name in ordered_pairs:
+                pb = arm_obj.pose.bones[t_name]
+                pb.rotation_mode = "QUATERNION"
+                if s_name in smoothed_rot and f_idx < smoothed_rot[s_name].shape[0]:
+                    q_world_delta = _aa_to_quat_blender(smoothed_rot[s_name][f_idx])
+                    b_rot = pb.bone.matrix_local.to_quaternion()
+                    q_local = b_rot.inverted() @ q_world_delta @ b_rot
+                    pb.rotation_quaternion = q_local.normalized()
+                    pb.keyframe_insert(data_path="rotation_quaternion", frame=frame_no)
+        else:
+            # Position-based hierarchical swing retargeting (works directly on MoMask / 3D keypoints!)
+            # First orient pelvis yaw from left_hip -> right_hip vector
+            if hips_target and "left_hip" in smoothed_pos and "right_hip" in smoothed_pos:
+                p_l = _yup_to_blender_vec(smoothed_pos["left_hip"][f_idx])
+                p_r = _yup_to_blender_vec(smoothed_pos["right_hip"][f_idx])
+                hip_x = (p_l - p_r)
+                hip_x.z = 0.0
+                if hip_x.length > 1e-4:
+                    yaw = math.atan2(hip_x.y, hip_x.x)
+                    h_pb = arm_obj.pose.bones[hips_target]
+                    h_pb.rotation_mode = "QUATERNION"
+                    q_w = Quaternion(Vector((0.0, 0.0, 1.0)), yaw)
+                    b_rot = h_pb.bone.matrix_local.to_quaternion()
+                    h_pb.rotation_quaternion = (b_rot.inverted() @ q_w @ b_rot).normalized()
+                    h_pb.keyframe_insert(data_path="rotation_quaternion", frame=frame_no)
+
+            for s_name, t_name in ordered_pairs:
+                child_s = SMPL_BONE_DIRECTION_CHILDREN.get(s_name)
+                if not child_s or s_name not in smoothed_pos or child_s not in smoothed_pos:
+                    continue
+                if f_idx >= smoothed_pos[s_name].shape[0] or f_idx >= smoothed_pos[child_s].shape[0]:
+                    continue
+                target_dir = _yup_to_blender_vec(smoothed_pos[child_s][f_idx]) - _yup_to_blender_vec(smoothed_pos[s_name][f_idx])
+                if target_dir.length < 1e-4:
+                    continue
+                target_dir.normalize()
+                bpy.context.view_layer.update()
+                pb = arm_obj.pose.bones[t_name]
+                pb.rotation_mode = "QUATERNION"
+                # Current bone world direction (with parent poses applied)
+                cur_dir = (pb.matrix.to_3x3() @ Vector((0.0, 1.0, 0.0))).normalized()
+                delta_w = cur_dir.rotation_difference(target_dir)
+                cur_q_w = pb.matrix.to_quaternion()
+                new_q_w = (delta_w @ cur_q_w).normalized()
+                parent_q_w = pb.parent.matrix.to_quaternion() if pb.parent else Quaternion((1.0, 0.0, 0.0, 0.0))
+                rest_rel = (
+                    (pb.bone.parent.matrix_local.to_quaternion().inverted() @ pb.bone.matrix_local.to_quaternion())
+                    if pb.bone.parent
+                    else pb.bone.matrix_local.to_quaternion()
+                )
+                q_local = (rest_rel.inverted() @ parent_q_w.inverted() @ new_q_w).normalized()
+                pb.rotation_quaternion = q_local
+                pb.keyframe_insert(data_path="rotation_quaternion", frame=frame_no)
 
     if args.lock_feet:
         fc_info = _apply_foot_contact_cleanup(arm_obj, bone_map, 1, frame_count)
