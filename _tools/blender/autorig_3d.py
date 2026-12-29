@@ -258,37 +258,40 @@ def detect_humanoid_landmarks(coords: list[Vector]) -> dict[str, Vector]:
     }
 
     # 3. Trace left (+X) & right (-X) Arms outward from shoulder_x to fingertip_x
+    arm_spread: dict[str, float] = {}
     for side_s, sx in (("l", 1.0), ("r", -1.0)):
         arm_band = [p for p in coords if (sx * p.x) > (torso_half_w * 1.08) and p.z > (z0 + 0.42 * H) and p.z < (neck_z + 0.04 * H)]
         if len(arm_band) >= 12:
             max_ax = max(sx * p.x for p in arm_band)
             sh_x = torso_half_w * 1.12
-            # Sample shoulder centroid near sh_x
             sh_pts = [p for p in arm_band if abs(sx * p.x - sh_x) < 0.032 * H]
             p_sh = _mean_vec(sh_pts, Vector((sx * sh_x, ty, shoulder_z)))
             p_sh.x = sx * max(sh_x, abs(p_sh.x))
             p_sh.z = max(z0 + 0.72 * H, min(neck_z - 0.02 * H, p_sh.z))
 
-            # Sample fingertip extremity at 96% of max_ax (keeps hand tail strictly inside fingertip AABB!)
+            # Sample fingertip extremity at 96% of max_ax
             tip_pts = [p for p in arm_band if (sx * p.x) >= (max_ax - 0.025 * H)]
             p_tip = _mean_vec(tip_pts, Vector((sx * max_ax * 0.96, ty, p_sh.z - 0.25 * H)))
 
-            # Trace intermediate elbow (~44% along shoulder->tip) & wrist (~84% along shoulder->tip)
             def _trace_at(frac: float, fallback: Vector) -> Vector:
                 tx = abs(p_sh.x) + frac * (abs(p_tip.x) - abs(p_sh.x))
                 pts = [p for p in arm_band if abs(sx * p.x - tx) < 0.028 * H]
                 return _mean_vec(pts, fallback)
 
+            # Measure vertical thickness around upper/mid arm (asymmetric capes inflate Z spread)
+            mid_pts = [p for p in arm_band if (abs(p_sh.x) + 0.25 * (abs(p_tip.x) - abs(p_sh.x))) <= (sx * p.x) <= (abs(p_sh.x) + 0.60 * (abs(p_tip.x) - abs(p_sh.x)))]
+            arm_spread[side_s] = (max(p.z for p in mid_pts) - min(p.z for p in mid_pts)) if len(mid_pts) >= 4 else 1.0
+
             p_el = _trace_at(0.45, p_sh.lerp(p_tip, 0.45))
-            p_wr = _trace_at(0.83, p_sh.lerp(p_tip, 0.83))
-            # Ensure hand tail stays comfortably inside tip
-            p_hd_tail = p_wr.lerp(p_tip, 0.88)
+            p_wr = _trace_at(0.82, p_sh.lerp(p_tip, 0.82))
+            # Keep hand bone tail cleanly inside knuckles/palm (never poking past fingertips)
+            p_hd_tail = p_wr.lerp(p_tip, 0.68)
         else:
-            # Clean A-pose fallback
+            arm_spread[side_s] = 1.0
             p_sh = Vector((sx * 0.115 * H, ty, shoulder_z))
             p_el = Vector((sx * 0.210 * H, ty + 0.01 * H, shoulder_z - 0.13 * H))
             p_wr = Vector((sx * 0.265 * H, ty - 0.01 * H, shoulder_z - 0.23 * H))
-            p_hd_tail = Vector((sx * 0.295 * H, ty - 0.02 * H, shoulder_z - 0.30 * H))
+            p_hd_tail = Vector((sx * 0.295 * H, ty - 0.02 * H, shoulder_z - 0.28 * H))
 
         lm[f"shoulder_{side_s}_head"] = Vector((sx * torso_half_w * 0.42, ty, p_sh.z - 0.008 * H))
         lm[f"shoulder_{side_s}_tail"] = p_sh
@@ -297,7 +300,7 @@ def detect_humanoid_landmarks(coords: list[Vector]) -> dict[str, Vector]:
         lm[f"hand_{side_s}_tail"] = p_hd_tail
 
         # 4. Trace left (+X) & right (-X) Legs cleanly from hips -> knee -> ankle -> ball -> toe
-        leg_pts = [p for p in coords if (sx * p.x) > 0.01 * H and p.z <= hips_z]
+        leg_pts = [p for p in coords if (sx * p.x) > 0.012 * H and p.z <= hips_z]
         hip_slice = [p for p in leg_pts if abs(p.z - crotch_z) < 0.03 * H]
         knee_z = z0 + 0.285 * H
         ank_z = z0 + 0.058 * H
@@ -305,9 +308,9 @@ def detect_humanoid_landmarks(coords: list[Vector]) -> dict[str, Vector]:
         ank_slice = [p for p in leg_pts if abs(p.z - ank_z) < 0.025 * H]
         foot_slice = [p for p in leg_pts if p.z <= z0 + 0.055 * H]
 
-        p_hip = _mean_vec(hip_slice, Vector((sx * 0.055 * H, ty, hips_z)))
+        p_hip = _mean_vec(hip_slice, Vector((sx * 0.068 * H, ty, hips_z)))
         p_hip.z = hips_z
-        p_knee = _mean_vec(knee_slice, Vector((sx * 0.068 * H, ty - 0.008 * H, knee_z)))
+        p_knee = _mean_vec(knee_slice, Vector((sx * 0.072 * H, ty - 0.008 * H, knee_z)))
         p_knee.z = knee_z
         p_ank = _mean_vec(ank_slice, Vector((sx * 0.075 * H, ty + 0.005 * H, ank_z)))
         p_ank.z = ank_z
@@ -327,7 +330,310 @@ def detect_humanoid_landmarks(coords: list[Vector]) -> dict[str, Vector]:
         lm[f"ball_{side_s}"] = p_ball
         lm[f"toe_{side_s}"] = p_toe
 
+    # 5. Symmetric clean-arm mirroring: if one arm has an asymmetrical cape/pauldron (larger Z spread
+    #    or elbow Z mismatch > 0.025*H), mirror the cleaner bare arm symmetrically so both arms align!
+    if abs(lm["elbow_l"].z - lm["elbow_r"].z) > 0.02 * H or abs(arm_spread.get("l", 0.0) - arm_spread.get("r", 0.0)) > 0.03 * H:
+        clean_s = "l" if arm_spread.get("l", 1.0) <= arm_spread.get("r", 1.0) else "r"
+        dirty_s = "r" if clean_s == "l" else "l"
+        for key in ("shoulder_{s}_head", "shoulder_{s}_tail", "elbow_{s}", "wrist_{s}", "hand_{s}_tail"):
+            src = lm[key.format(s=clean_s)]
+            lm[key.format(s=dirty_s)] = Vector((-src.x, src.y, src.z))
+
+    # Symmetrize leg X/Y/Z cleanly around limb centers
+    for key in ("hip_{s}", "knee_{s}", "ankle_{s}", "ball_{s}", "toe_{s}"):
+        vl = lm[key.format(s="l")]
+        vr = lm[key.format(s="r")]
+        avg_x = 0.5 * (abs(vl.x) + abs(vr.x))
+        avg_y = 0.5 * (vl.y + vr.y)
+        avg_z = 0.5 * (vl.z + vr.z)
+        lm[key.format(s="l")] = Vector((avg_x, avg_y, avg_z))
+        lm[key.format(s="r")] = Vector((-avg_x, avg_y, avg_z))
+
     return lm
+
+
+def _clamp_bilateral_skin_weights(
+    mesh_obj: bpy.types.Object,
+    arm_obj: bpy.types.Object,
+    lm: dict[str, Vector],
+) -> None:
+    """Eliminate cross-leg webbing and cape-to-forearm bleed while keeping <=4 normalized weights."""
+    H = max(0.5, lm["head_tail"].z - lm["root_head"].z)
+    hips_z = float(lm["hips"].z)
+    crotch_cut = hips_z + 0.01 * H
+    torso_half_x = max(0.14, abs(float(lm["shoulder_l_tail"].x)) * 0.85)
+
+    vg_name_by_idx = {vg.index: vg.name for vg in mesh_obj.vertex_groups}
+    vg_idx_by_name = {vg.name: vg.index for vg in mesh_obj.vertex_groups}
+
+    left_leg_bones = {"thigh_l", "shin_l", "foot_l", "toe_l"}
+    right_leg_bones = {"thigh_r", "shin_r", "foot_r", "toe_r"}
+    arm_distal_bones = {"lower_arm_l", "hand_l", "lower_arm_r", "hand_r"}
+    all_leg_bones = left_leg_bones | right_leg_bones
+
+    hips_vg = vg_idx_by_name.get("hips")
+    chest_vg = vg_idx_by_name.get("chest")
+
+    for v in mesh_obj.data.vertices:
+        x, z = float(v.co.x), float(v.co.z)
+        weights = {vg_name_by_idx[g.group]: float(g.weight) for g in v.groups if g.group in vg_name_by_idx and g.weight > 1e-6}
+        if not weights:
+            continue
+
+        modified = False
+        # 1. Strict left/right leg hemisphere isolation strictly inside leg X-band below crotch
+        #    (never touch A-pose fingertips at |x| > 0.40m that hang near hip height!)
+        if z < crotch_cut and abs(x) < torso_half_x * 1.35:
+            if x >= 0.0:
+                for b in list(weights):
+                    if b in right_leg_bones:
+                        weights.pop(b, None)
+                        modified = True
+            else:
+                for b in list(weights):
+                    if b in left_leg_bones:
+                        weights.pop(b, None)
+                        modified = True
+
+            # Prevent arms/hands from ever pulling lower legs/chaps
+            for b in list(weights):
+                if b in arm_distal_bones:
+                    weights.pop(b, None)
+                    modified = True
+
+        # 2. Prevent torso/cape vertices from being pulled by forearms/hands or legs
+        if z > hips_z + 0.05 * H and abs(x) < torso_half_x:
+            for b in list(weights):
+                if b in arm_distal_bones or b in all_leg_bones:
+                    weights.pop(b, None)
+                    modified = True
+
+        if not modified:
+            continue
+
+        if not weights:
+            fallback_name = "thigh_l" if (z < crotch_cut and x >= 0.0) else ("thigh_r" if z < crotch_cut else ("chest" if z > hips_z + 0.08 * H else "hips"))
+            if fallback_name in vg_idx_by_name:
+                weights = {fallback_name: 1.0}
+            elif hips_vg is not None:
+                weights = {"hips": 1.0}
+            elif chest_vg is not None:
+                weights = {"chest": 1.0}
+
+        # Keep top 4 influences and normalize strictly to sum = 1.0
+        top = sorted(weights.items(), key=lambda kv: kv[1], reverse=True)[:4]
+        total = sum(w for _, w in top)
+        if total <= 1e-8:
+            continue
+
+        # Clear existing groups for this vertex and reassign clean weights
+        for g in list(v.groups):
+            mesh_obj.vertex_groups[g.group].remove([v.index])
+        for bname, w in top:
+            gidx = vg_idx_by_name.get(bname)
+            if gidx is not None:
+                mesh_obj.vertex_groups[gidx].add([v.index], w / total, "REPLACE")
+
+
+def _front_project_texture(mesh_obj: bpy.types.Object, concept_path: Path) -> bool:
+    """Orthographically project crisp RGBA concept.png onto front-facing UV texels & clean dark hems.
+
+    Restores sharp face/eyes/emblem/outfit linework lost when Hunyuan3D-2.1 downscales its
+    internal multi-view prompt to 512px, while seamlessly preserving 6-view PBR textures on sides/back.
+    """
+    if not concept_path.is_file():
+        return False
+
+    try:
+        import numpy as np
+    except ImportError:
+        return False
+
+    # Find embedded Base Color image texture on the mesh's primary material (walk through Mix nodes too)
+    base_img: bpy.types.Image | None = None
+    for mat in mesh_obj.data.materials:
+        if mat is None or not getattr(mat, "node_tree", None):
+            continue
+        # First prefer any TEX_IMAGE upstream of Principled BSDF Base Color
+        visited_nodes: set[int] = set()
+        stack: list[Any] = []
+        for node in mat.node_tree.nodes:
+            if node.type == "BSDF_PRINCIPLED":
+                bc = node.inputs.get("Base Color")
+                if bc and bc.is_linked:
+                    stack.append(bc.links[0].from_node)
+        while stack and base_img is None:
+            nd = stack.pop()
+            if id(nd) in visited_nodes:
+                continue
+            visited_nodes.add(id(nd))
+            if nd.type == "TEX_IMAGE" and nd.image is not None:
+                base_img = nd.image
+                break
+            for inp in nd.inputs:
+                if inp.is_linked:
+                    stack.append(inp.links[0].from_node)
+        if base_img is None:
+            for node in mat.node_tree.nodes:
+                if node.type == "TEX_IMAGE" and node.image is not None and node.image.colorspace_settings.name == "sRGB":
+                    base_img = node.image
+                    break
+        if base_img is not None:
+            break
+
+    if base_img is None or base_img.size[0] == 0 or base_img.size[1] == 0:
+        return False
+
+    uv_layer = mesh_obj.data.uv_layers.active
+    if uv_layer is None:
+        return False
+
+    tw, th = int(base_img.size[0]), int(base_img.size[1])
+    tex_rgba = np.empty(tw * th * 4, dtype=np.float32)
+    base_img.pixels.foreach_get(tex_rgba)
+    tex_rgba = tex_rgba.reshape((th, tw, 4))  # Blender image origin is bottom-left (row 0 = v=0)
+
+    # Load RGBA concept via native Blender image loader (no PIL required inside Blender!)
+    cim = bpy.data.images.load(str(concept_path.resolve()), check_existing=False)
+    cw, ch = int(cim.size[0]), int(cim.size[1])
+    c_flat = np.empty(cw * ch * 4, dtype=np.float32)
+    cim.pixels.foreach_get(c_flat)
+    bpy.data.images.remove(cim, do_unlink=True)
+    # Blender stores bottom-to-top; flip vertically so row 0 = image top (matching fz = 1 - z_norm)
+    c_arr = c_flat.reshape((ch, cw, 4))[::-1, :, :].copy()
+    c_alpha = c_arr[:, :, 3].copy()
+    # 2px morphological erosion in pure numpy so zero edge/background fringe ever projects
+    for _ in range(2):
+        padded = np.pad(c_alpha, 1, mode="constant", constant_values=0.0)
+        c_alpha = np.minimum.reduce(
+            [
+                padded[:-2, 1:-1],
+                padded[2:, 1:-1],
+                padded[1:-1, :-2],
+                padded[1:-1, 2:],
+                padded[1:-1, 1:-1],
+            ]
+        )
+    ys_fg, xs_fg = np.where(c_alpha > 0.5)
+    if len(xs_fg) < 20:
+        return False
+    cx0, cx1 = float(xs_fg.min()), float(xs_fg.max())
+    cy0, cy1 = float(ys_fg.min()), float(ys_fg.max())
+
+    # Mesh world bounds in Blender (+X left, -Y front, +Z up)
+    mn, mx, sz = kit.get_world_bounds_blender([mesh_obj])
+    mx_span = max(float(mx.x - mn.x), 1e-4)
+    mz_span = max(float(mx.z - mn.z), 1e-4)
+
+    # Convert sRGB concept to linear? Blender image buffers with colorspace 'sRGB' store sRGB directly in pixels[]!
+    # Rasterize front-facing triangles into UV space using fast vectorized barycentric sampling.
+    mesh = mesh_obj.data
+    mesh.calc_loop_triangles()
+    verts = mesh.vertices
+    uv_data = uv_layer.data
+
+    proj_rgb = np.zeros((th, tw, 3), dtype=np.float32)
+    proj_w = np.zeros((th, tw), dtype=np.float32)
+    cape_mask = np.zeros((th, tw), dtype=bool)
+
+    for tri in mesh.loop_triangles:
+        n = tri.normal
+        # Track right-shoulder tattered cape region (x < -0.10, z in [1.05..1.48]) to clean white hem bleed
+        v0, v1, v2 = (verts[tri.vertices[0]].co, verts[tri.vertices[1]].co, verts[tri.vertices[2]].co)
+        tri_cx = (v0.x + v1.x + v2.x) / 3.0
+        tri_cz = (v0.z + v1.z + v2.z) / 3.0
+        in_cape_hem = (tri_cx < -0.10) and (1.02 <= tri_cz <= 1.50)
+
+        # Restrict crisp front-projection strictly to head/face + central chest/emblem/belt core
+        # (avoids slight orthographic silhouette parallax projecting bicep skin onto outer cape tip)
+        in_face_or_core = (abs(tri_cx) < 0.24 and tri_cz > 0.92)
+        front_dot = -float(n.y)  # Blender -Y is front (+Z in glTF)
+        if (front_dot < 0.28 or not in_face_or_core) and not in_cape_hem:
+            continue
+
+        base_w = (max(0.0, min(1.0, (front_dot - 0.28) / 0.32)) * 0.94) if in_face_or_core else 0.0
+
+        uv0 = uv_data[tri.loops[0]].uv
+        uv1 = uv_data[tri.loops[1]].uv
+        uv2 = uv_data[tri.loops[2]].uv
+
+        px0, py0 = uv0.x * (tw - 1), uv0.y * (th - 1)
+        px1, py1 = uv1.x * (tw - 1), uv1.y * (th - 1)
+        px2, py2 = uv2.x * (tw - 1), uv2.y * (th - 1)
+
+        u_min = max(0, int(math.floor(min(px0, px1, px2))))
+        u_max = min(tw - 1, int(math.ceil(max(px0, px1, px2))))
+        v_min = max(0, int(math.floor(min(py0, py1, py2))))
+        v_max = min(th - 1, int(math.ceil(max(py0, py1, py2))))
+        if u_min > u_max or v_min > v_max:
+            continue
+
+        denom = (py1 - py2) * (px0 - px2) + (px2 - px1) * (py0 - py2)
+        if abs(denom) < 1e-6:
+            continue
+
+        gx = np.arange(u_min, u_max + 1, dtype=np.float32)[None, :]
+        gy = np.arange(v_min, v_max + 1, dtype=np.float32)[:, None]
+
+        w0 = ((py1 - py2) * (gx - px2) + (px2 - px1) * (gy - py2)) / denom
+        w1 = ((py2 - py0) * (gx - px2) + (px0 - px2) * (gy - py2)) / denom
+        w2 = 1.0 - w0 - w1
+
+        inside = (w0 >= -0.02) & (w1 >= -0.02) & (w2 >= -0.02)
+        if not np.any(inside):
+            continue
+
+        if in_cape_hem:
+            cape_mask[v_min : v_max + 1, u_min : u_max + 1] |= inside
+
+        if base_w <= 1e-4:
+            continue
+
+        # Interpolate 3D (x, z) for each UV texel inside triangle
+        wx = w0 * v0.x + w1 * v1.x + w2 * v2.x
+        wz = w0 * v0.z + w1 * v1.z + w2 * v2.z
+
+        # Map Blender +X (character left -> image right!) & +Z (up -> image top!) into concept pixel coords
+        fx = (wx - mn.x) / mx_span
+        fz = 1.0 - (wz - mn.z) / mz_span
+
+        ix = np.clip(np.rint(cx0 + fx * (cx1 - cx0)).astype(np.int32), 0, cw - 1)
+        iy = np.clip(np.rint(cy0 + fz * (cy1 - cy0)).astype(np.int32), 0, ch - 1)
+
+        a_sample = c_alpha[iy, ix]
+        eff_w = np.where(inside & (a_sample > 0.5), base_w * a_sample, 0.0)
+        if not np.any(eff_w > 0.0):
+            continue
+
+        sub_w = proj_w[v_min : v_max + 1, u_min : u_max + 1]
+        better = eff_w > sub_w
+        if np.any(better):
+            rgb_sample = c_arr[iy, ix, :3]
+            sub_rgb = proj_rgb[v_min : v_max + 1, u_min : u_max + 1]
+            sub_rgb[better] = rgb_sample[better]
+            sub_w[better] = eff_w[better]
+
+    # Blend projected sharp front detail cleanly into existing 6-view PBR base texture
+    w3 = proj_w[:, :, None]
+    tex_rgba[:, :, :3] = tex_rgba[:, :, :3] * (1.0 - w3) + proj_rgb * w3
+
+    # Strip bright neutral white background-bleed specks along the dark tattered cape hem
+    if np.any(cape_mask):
+        rgb = tex_rgba[:, :, :3]
+        sat = rgb.max(axis=2) - rgb.min(axis=2)
+        lum = 0.299 * rgb[:, :, 0] + 0.587 * rgb[:, :, 1] + 0.114 * rgb[:, :, 2]
+        white_fringe = cape_mask & (lum > 0.45) & (sat < 0.18)
+        tex_rgba[white_fringe, 0] = 0.06
+        tex_rgba[white_fringe, 1] = 0.06
+        tex_rgba[white_fringe, 2] = 0.07
+
+    # Lift crushed pure-black shadows gently so boots/cape retain crisp 3D leather/cloth shading
+    tex_rgba[:, :, :3] = np.clip(np.maximum(tex_rgba[:, :, :3], 0.035), 0.0, 1.0)
+
+    base_img.pixels.foreach_set(tex_rgba.ravel())
+    base_img.pack()
+    base_img.update()
+    return True
 
 
 def build_fitted_humanoid_rig(
@@ -399,6 +705,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--yaw-deg", type=float, default=0.0, help="Yaw alignment rotation in degrees around +Y/+Z up axis")
     parser.add_argument("--secondary-chains", type=str, default="", help="Optional comma list like 'robe:3,belt:2'")
     parser.add_argument("--sockets", choices=("standard", "none"), default="standard", help="Attach canonical humanoid sockets")
+    parser.add_argument("--front-project", type=Path, default=None, help="Optional RGBA front concept PNG to sharpen front-facing UV texture")
     parser.add_argument("--meta-out", type=Path, default=None, help="Optional JSON report of landmarks & skin stats")
     args = parser.parse_args(argv)
 
@@ -409,6 +716,8 @@ def main(argv: list[str] | None = None) -> int:
         yaw_deg=args.yaw_deg,
         max_tris=args.max_tris,
     )
+    if args.front_project is not None:
+        mesh_stats["front_projected"] = _front_project_texture(obj, args.front_project)
 
     export_objs: list[bpy.types.Object] = [obj]
     rig_report: dict[str, Any] = {"rig_mode": args.rig}
@@ -424,6 +733,7 @@ def main(argv: list[str] | None = None) -> int:
 
         arm_obj, landmarks = build_fitted_humanoid_rig(obj, sec)
         bind_mode = skin_helpers.bind_organic_heat_safe(obj, arm_obj)
+        _clamp_bilateral_skin_weights(obj, arm_obj, {k: Vector(v) for k, v in landmarks.items()})
         unweighted = skin_helpers.unweighted_vertex_indices(obj, arm_obj)
         if unweighted:
             raise RuntimeError(f"Auto-rig left {len(unweighted)} unweighted vertices")

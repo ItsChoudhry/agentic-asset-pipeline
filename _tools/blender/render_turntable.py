@@ -364,7 +364,8 @@ def _blender_main() -> int:
             wobj.data.materials.append(wire_base_mat)
             wobj.data.materials.append(wire_edge_mat)
             mod = wobj.modifiers.new(name="Wireframe", type="WIREFRAME")
-            mod.thickness = max(0.002, radius * 0.012)
+            mod.use_even_offset = False
+            mod.thickness = max(0.0008, radius * (0.0025 if total_tris > 8000 else 0.010))
             mod.use_replace = False
             mod.material_offset = 1
             bpy.context.scene.collection.objects.link(wobj)
