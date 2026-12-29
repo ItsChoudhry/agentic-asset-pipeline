@@ -83,33 +83,25 @@ def run_colab_motion_job(
         raise ValueError(f"{engine} requires a non-empty --prompt")
 
     use_seeds = seeds or [42]
+    gpu_clean = gpu.strip().upper()
     provisioned = False
     try:
-        ls_proc = gen3d_client._run_colab(["list", "--json"], colab_bin=bin_path, capture=True, check=False)
-        existing: list[str] = []
-        if ls_proc.returncode == 0 and ls_proc.stdout.strip():
-            try:
-                parsed = json.loads(ls_proc.stdout)
-                if isinstance(parsed, list):
-                    existing = [str(s.get("name", "")) for s in parsed if isinstance(s, dict)]
-            except json.JSONDecodeError:
-                pass
-
-        if session_name not in existing:
-            new_args = ["new", "--name", session_name, "--gpu", gpu]
-            if high_mem:
+        already_alive = gen3d_client._session_exists(session_name, colab_bin=bin_path)
+        if not already_alive:
+            new_args = ["new", "-s", session_name, "--gpu", gpu_clean]
+            if high_mem and gpu_clean in {"A100", "T4", "H100"}:
                 new_args.append("--high-mem")
             gen3d_client._run_colab(new_args, colab_bin=bin_path, check=True)
             provisioned = True
 
         gen3d_client._run_colab(
-            [
-                "exec", "-s", session_name, "-c",
-                f"import pathlib; pathlib.Path('{REMOTE_WORK_ROOT}/inputs').mkdir(parents=True, exist_ok=True); "
-                f"pathlib.Path('{REMOTE_WORK_ROOT}/outputs').mkdir(parents=True, exist_ok=True)",
-            ],
+            ["exec", "-s", session_name],
             colab_bin=bin_path,
             check=True,
+            stdin_text=(
+                f"import pathlib; pathlib.Path('{REMOTE_WORK_ROOT}/inputs').mkdir(parents=True, exist_ok=True); "
+                f"pathlib.Path('{REMOTE_WORK_ROOT}/outputs').mkdir(parents=True, exist_ok=True)\n"
+            ),
         )
 
         remote_script = f"{REMOTE_WORK_ROOT}/run_motion_job.py"
@@ -186,7 +178,7 @@ def run_colab_motion_job(
             }
     finally:
         if provisioned and not keep_alive:
-            gen3d_client._run_colab(["rm", session_name], colab_bin=bin_path, check=False)
+            gen3d_client._run_colab(["stop", "-s", session_name], colab_bin=bin_path, check=False)
 
 
 def main(argv: list[str] | None = None) -> int:

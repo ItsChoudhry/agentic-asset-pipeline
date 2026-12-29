@@ -49,35 +49,26 @@ def run_colab_rig_job(
     if not input_mesh.is_file():
         raise FileNotFoundError(f"Input mesh not found: {input_mesh}")
 
+    gpu_clean = gpu.strip().upper()
     provisioned = False
     try:
-        # Check if session already exists
-        ls_proc = gen3d_client._run_colab(["list", "--json"], colab_bin=bin_path, capture=True, check=False)
-        existing_sessions: list[str] = []
-        if ls_proc.returncode == 0 and ls_proc.stdout.strip():
-            try:
-                parsed = json.loads(ls_proc.stdout)
-                if isinstance(parsed, list):
-                    existing_sessions = [str(s.get("name", "")) for s in parsed if isinstance(s, dict)]
-            except json.JSONDecodeError:
-                pass
-
-        if session_name not in existing_sessions:
-            new_args = ["new", "--name", session_name, "--gpu", gpu]
-            if high_mem:
+        already_alive = gen3d_client._session_exists(session_name, colab_bin=bin_path)
+        if not already_alive:
+            new_args = ["new", "-s", session_name, "--gpu", gpu_clean]
+            if high_mem and gpu_clean in {"A100", "T4", "H100"}:
                 new_args.append("--high-mem")
             gen3d_client._run_colab(new_args, colab_bin=bin_path, check=True)
             provisioned = True
 
         # Ensure remote dirs exist
         gen3d_client._run_colab(
-            [
-                "exec", "-s", session_name, "-c",
-                f"import pathlib; pathlib.Path('{REMOTE_WORK_ROOT}/inputs').mkdir(parents=True, exist_ok=True); "
-                f"pathlib.Path('{REMOTE_WORK_ROOT}/outputs').mkdir(parents=True, exist_ok=True)",
-            ],
+            ["exec", "-s", session_name],
             colab_bin=bin_path,
             check=True,
+            stdin_text=(
+                f"import pathlib; pathlib.Path('{REMOTE_WORK_ROOT}/inputs').mkdir(parents=True, exist_ok=True); "
+                f"pathlib.Path('{REMOTE_WORK_ROOT}/outputs').mkdir(parents=True, exist_ok=True)\n"
+            ),
         )
 
         remote_in = f"{REMOTE_WORK_ROOT}/inputs/{input_mesh.name}"
@@ -141,7 +132,7 @@ def run_colab_rig_job(
             return res_data
     finally:
         if provisioned and not keep_alive:
-            gen3d_client._run_colab(["rm", session_name], colab_bin=bin_path, check=False)
+            gen3d_client._run_colab(["stop", "-s", session_name], colab_bin=bin_path, check=False)
 
 
 def main(argv: list[str] | None = None) -> int:
