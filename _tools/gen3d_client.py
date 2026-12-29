@@ -289,6 +289,7 @@ def run_colab_batch(
                     "pad_square": pad_square,
                     "max_num_view": int(raw_job.get("max_num_view", 6)),
                     "paint_resolution": int(raw_job.get("paint_resolution", 512)),
+                    "reuse_shape": bool(raw_job.get("reuse_shape", False)),
                 },
             }
         )
@@ -349,6 +350,12 @@ def run_colab_batch(
             remote_manifest = f"{REMOTE_WORK_ROOT}/manifest.json"
             _run_colab(
                 ["upload", "-s", session, str(local_manifest), remote_manifest],
+                colab_bin=bin_path,
+                colab_config=colab_config,
+            )
+            remote_runner = f"{REMOTE_WORK_ROOT}/run_hunyuan3d_job.py"
+            _run_colab(
+                ["upload", "-s", session, str(runner_script), remote_runner],
                 colab_bin=bin_path,
                 colab_config=colab_config,
             )
@@ -609,6 +616,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--seed", type=int, default=42, help="Random seed (default: 42)")
     parser.add_argument("--paint-views", type=int, default=6, help="PBR multi-view count (default: 6)")
     parser.add_argument("--paint-resolution", type=int, default=512, help="PBR multi-view render resolution (default: 512)")
+    parser.add_argument("--reuse-shape", action="store_true", help="Reuse existing remote sculpted shape mesh on warm VM")
     parser.add_argument("--timeout", type=float, default=600.0, help="HTTP request timeout seconds (http mode, default: 600)")
     args = parser.parse_args(argv)
 
@@ -666,6 +674,7 @@ def main(argv: list[str] | None = None) -> int:
                 "seed": args.seed,
                 "max_num_view": args.paint_views,
                 "paint_resolution": args.paint_resolution,
+                "reuse_shape": args.reuse_shape,
             }
         ]
 

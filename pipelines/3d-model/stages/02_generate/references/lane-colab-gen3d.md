@@ -1,6 +1,6 @@
 # Google AI Ultra Colab Neural 3D Sculpt Lane (`colab-gen3d`)
 
-Use this lane for **high-fidelity organic characters, creatures, and sculpted hero props** (`ps4-highres` or detailed stylized profiles) where neural image-to-3D sculpting (`Hunyuan3D-2.1`) produces dramatically cleaner anatomy, faces, hands, and cloth folds than procedural `bpy` math. Use [lane-bpy.md](lane-bpy.md) for exact-dimension weapons, articulated props, modular environments, and low-poly assets.
+Use this lane for **high-fidelity organic characters, creatures, and detailed sculpted props** (`high-poly` or detailed stylized profiles) where neural image-to-3D sculpting (`Hunyuan3D-2.1`) produces dramatically cleaner anatomy, faces, hands, and cloth folds than procedural `bpy` math. Use [lane-bpy.md](lane-bpy.md) for exact-dimension weapons, articulated props, modular environments, and low-poly assets.
 
 ## Prerequisites (100% Prompt-and-Go on Google AI Ultra — Zero Paid APIs)
 

@@ -1,6 +1,6 @@
 [profile]
-name = "ps4-highres"
-description = "PS4-era high-resolution PBR game asset profile for Raylib 3D/2D games"
+name = "high-poly"
+description = "High-poly real-time PBR game asset profile for Raylib 3D/2D games"
 
 [coordinate_system]
 up_axis = "+Y"

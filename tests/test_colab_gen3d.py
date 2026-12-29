@@ -155,7 +155,7 @@ def test_headless_colab_batch_lifecycle_and_auto_teardown(
     assert subcmds[0] == "status"
     assert calls[1] == ["/usr/local/bin/colab", "new", "-s", "af-test", "--gpu", "A100", "--high-mem"]
     assert subcmds[2] == "exec"  # remote mkdir
-    assert subcmds.count("upload") == 3  # 2 images + 1 manifest
+    assert subcmds.count("upload") == 4  # 2 images + 1 manifest + 1 runner script
     assert subcmds[-1] == "stop"
     assert calls[-1] == ["/usr/local/bin/colab", "stop", "-s", "af-test"]
     assert len(uploaded_manifests) == 1

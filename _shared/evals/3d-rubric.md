@@ -8,7 +8,7 @@ Write concrete visual observations (referencing specific views: front, back, lef
 
 ## Criteria
 
-1. `SILHOUETTE_MATCH`: Recognizable primary and secondary forms matching the brief/concept/inspos from front, side, back, top, and 3/4 views. **For `ps4-highres` / high-res organic characters**: FAIL immediately if limbs, torso, head, or hands read as separate primitive spheres/cylinders/capsules jammed together (lumpy ball shoulders, sausage arms, cylinder head, or flat paddle hands on weapon-wielding characters) instead of a continuous, cohesive sculpted anatomy and faithful outfit silhouette.
+1. `SILHOUETTE_MATCH`: Recognizable primary and secondary forms matching the brief/concept/inspos from front, side, back, top, and 3/4 views. **For `high-poly` / high-res organic characters**: FAIL immediately if limbs, torso, head, or hands read as separate primitive spheres/cylinders/capsules jammed together (lumpy ball shoulders, sausage arms, cylinder head, or flat paddle hands on weapon-wielding characters) instead of a continuous, cohesive sculpted anatomy and faithful outfit silhouette.
 2. `PROPORTIONS_AND_SCALE`: Limb/part ratios (head-to-body ratio, shoulder-to-waist V-taper, leg length, outfit drape/hem heights) match references closely and read coherently against the 1-meter floor grid.
 3. `STYLE_AND_INSPO_MATCH`: Shape language, facial likeness, hair silhouette, costume construction, bevels, and detail density genuinely match the target profile and supplied `01_brief/inspos/` images side-by-side (not a vague or simplified lookalike).
 4. `MATERIAL_READABILITY`: Roughness, metallic contrast, albedo value range, crisp facial/emblem linework, and UVs read clearly without smeared/stretched textures or glossy plastic sheen on matte cloth/skin.

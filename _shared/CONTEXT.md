@@ -6,7 +6,7 @@ Stable cross-pipeline L3 references. Load only the specific profile, spec, rubri
 
 - [default-lowpoly.toml](profiles/default-lowpoly.toml) — Stylized low-poly PBR budgets for Raylib 3D/2D (`<= 1,500` tris props, `512px` textures).
 - [raylib-retro.toml](profiles/raylib-retro.toml) — Low-res / PS1-style crisp budgets (`<= 600` tris props, `128px` textures, POT 2D sprites).
-- [ps4-highres.toml](profiles/ps4-highres.toml) — PS4-era high-resolution PBR game budgets (`<= 35,000` tris characters, `<= 12,000` tris props, `<= 20,000` tris environment, `2048px` POT textures).
+- [high-poly.toml](profiles/high-poly.toml) — High-poly real-time PBR game budgets (`<= 35,000` tris characters, `<= 12,000` tris props, `<= 20,000` tris environment, `2048px` POT textures).
 
 ## Specifications (`specs/`)
 
