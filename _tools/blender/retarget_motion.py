@@ -26,6 +26,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import struct
 import sys
 from pathlib import Path
 from typing import Any
@@ -183,6 +184,48 @@ def _resample_track_cubic(arr: np.ndarray, src_fps: float, dst_fps: float) -> np
     return out
 
 
+def _solve_bone_basis_local_quat(pb: bpy.types.PoseBone, y_dir_arm: Vector, up_hint_arm: Vector) -> Quaternion:
+    """Solve twist-free local quaternion for `pb` aligning its +Y to `y_dir_arm` and its +Z toward `up_hint_arm`."""
+    y_axis = y_dir_arm.normalized()
+    x_axis = y_axis.cross(up_hint_arm)
+    if x_axis.length < 1e-5:
+        x_axis = y_axis.cross(Vector((1.0, 0.0, 0.0)))
+    x_axis.normalize()
+    z_axis = x_axis.cross(y_axis).normalized()
+    # Target orientation matrix in armature space (columns = X, Y, Z)
+    target_mat3 = Matrix((
+        (x_axis.x, y_axis.x, z_axis.x),
+        (x_axis.y, y_axis.y, z_axis.y),
+        (x_axis.z, y_axis.z, z_axis.z),
+    ))
+    new_q_arm = target_mat3.to_quaternion().normalized()
+    parent_q_arm = pb.parent.matrix.to_quaternion() if pb.parent else Quaternion((1.0, 0.0, 0.0, 0.0))
+    rest_rel = (
+        (pb.bone.parent.matrix_local.to_quaternion().inverted() @ pb.bone.matrix_local.to_quaternion())
+        if pb.bone.parent
+        else pb.bone.matrix_local.to_quaternion()
+    )
+    return (rest_rel.inverted() @ parent_q_arm.inverted() @ new_q_arm).normalized()
+
+
+def _solve_bone_aim_local_quat(pb: bpy.types.PoseBone, target_dir_world: Vector) -> Quaternion:
+    """Solve local quaternion for pose bone `pb` (at identity own rotation) so its +Y axis aims along `target_dir_world`."""
+    pb.rotation_mode = "QUATERNION"
+    pb.rotation_quaternion = Quaternion((1.0, 0.0, 0.0, 0.0))
+    bpy.context.view_layer.update()
+    cur_dir = (pb.matrix.to_3x3() @ Vector((0.0, 1.0, 0.0))).normalized()
+    delta_w = cur_dir.rotation_difference(target_dir_world.normalized())
+    cur_q_w = pb.matrix.to_quaternion()
+    new_q_w = (delta_w @ cur_q_w).normalized()
+    parent_q_w = pb.parent.matrix.to_quaternion() if pb.parent else Quaternion((1.0, 0.0, 0.0, 0.0))
+    rest_rel = (
+        (pb.bone.parent.matrix_local.to_quaternion().inverted() @ pb.bone.matrix_local.to_quaternion())
+        if pb.bone.parent
+        else pb.bone.matrix_local.to_quaternion()
+    )
+    return (rest_rel.inverted() @ parent_q_w.inverted() @ new_q_w).normalized()
+
+
 def _apply_foot_contact_cleanup(
     arm_obj: bpy.types.Object,
     bone_map: dict[str, str],
@@ -190,102 +233,293 @@ def _apply_foot_contact_cleanup(
     frame_end: int,
     fps: float = 30.0,
 ) -> dict[str, Any]:
-    """Ground-snap lowest boot sole to y=0 & smoothly damp stance-foot horizontal slip."""
+    """True sole-aware vertical grounding + Analytical 2-Bone Leg IK stance-foot pinning.
+
+    Eliminates foot skating (`v_slip`) and high-frequency ankle/toe jerk independently on each leg
+    without dragging the swinging foot or floating boots off `y = 0`.
+    """
     scene = bpy.context.scene
     hips_name = bone_map.get("pelvis")
-    foot_keys = ("left_foot", "right_foot", "left_ankle", "right_ankle")
-    foot_names = []
-    for k in foot_keys:
-        bn = bone_map.get(k)
-        if bn and bn in arm_obj.pose.bones and bn not in foot_names:
-            foot_names.append(bn)
-    if not hips_name or not foot_names:
+    if not hips_name or hips_name not in arm_obj.pose.bones:
         return {"adjusted_frames": 0}
 
     n_frames = frame_end - frame_start + 1
-    if n_frames < 2:
+    if n_frames < 4:
         return {"adjusted_frames": 0}
-
-    # Measure rest-pose sole thickness (foot bone height above rest mesh bottom z=0)
-    rest_foot_min_z = min(
-        min(float(arm_obj.data.bones[fn].head_local.z), float(arm_obj.data.bones[fn].tail_local.z))
-        for fn in foot_names
-    )
-    # Keep foot bones >= 0.004m (so validate_3d toe_z never goes < 0) while bringing mesh sole down to floor
-    target_bone_floor_z = max(0.004, min(0.025, rest_foot_min_z * 0.45))
 
     hips_pb = arm_obj.pose.bones[hips_name]
     rest_mat = hips_pb.bone.matrix_local.to_3x3()
     rest_inv = rest_mat.inverted()
 
-    # Pass 1: Sample world positions of hips and all feet across frames
-    foot_pos: dict[str, np.ndarray] = {fn: np.zeros((n_frames, 3), dtype=np.float64) for fn in foot_names}
+    # Build leg chain specs (L & R)
+    leg_defs = [
+        ("L", bone_map.get("left_hip"), bone_map.get("left_knee"), bone_map.get("left_ankle"), bone_map.get("left_foot")),
+        ("R", bone_map.get("right_hip"), bone_map.get("right_knee"), bone_map.get("right_ankle"), bone_map.get("right_foot")),
+    ]
+    valid_legs = []
+    for side, th, ca, ft, toe in leg_defs:
+        if th and ca and ft and all(b in arm_obj.data.bones for b in (th, ca, ft)):
+            b_th = arm_obj.data.bones[th]
+            b_ca = arm_obj.data.bones[ca]
+            b_ft = arm_obj.data.bones[ft]
+            l1 = float((b_ca.head_local - b_th.head_local).length)
+            l2 = float((b_ft.head_local - b_ca.head_local).length)
+            # Rest ankle height above ground (mesh sole sits at z=0 in rest pose)
+            rest_ankle_z = float(b_ft.head_local.z)
+            # Rest vector from ankle to foot tail (for flat-sole leveling)
+            rest_ft_dir = (b_ft.tail_local - b_ft.head_local).normalized()
+            valid_legs.append({
+                "side": side, "thigh": th, "calf": ca, "foot": ft, "toe": toe,
+                "l1": l1, "l2": l2, "rest_ankle_z": rest_ankle_z, "rest_ft_dir": rest_ft_dir,
+            })
+
+    if not valid_legs:
+        return {"adjusted_frames": 0}
+
+    # Pass 1: Sample FK world hip/knee/ankle positions & hips world loc
     hips_world_loc = np.zeros((n_frames, 3), dtype=np.float64)
+    fk_data: dict[str, dict[str, np.ndarray]] = {}
+    for leg in valid_legs:
+        fk_data[leg["side"]] = {
+            "hip": np.zeros((n_frames, 3), dtype=np.float64),
+            "knee": np.zeros((n_frames, 3), dtype=np.float64),
+            "ankle": np.zeros((n_frames, 3), dtype=np.float64),
+            "foot_fwd": np.zeros((n_frames, 3), dtype=np.float64),
+        }
+
     for i, f in enumerate(range(frame_start, frame_end + 1)):
         scene.frame_set(f)
         bpy.context.view_layer.update()
         amw = arm_obj.matrix_world
         hips_world_loc[i] = np.array(rest_mat @ hips_pb.location, dtype=np.float64)
-        for fn in foot_names:
-            pb = arm_obj.pose.bones[fn]
-            h_w = amw @ pb.head
-            t_w = amw @ pb.tail
-            pt = t_w if t_w.z <= h_w.z else h_w
-            foot_pos[fn][i] = [float(pt.x), float(pt.y), float(pt.z)]
+        for leg in valid_legs:
+            d = fk_data[leg["side"]]
+            p_h = amw @ arm_obj.pose.bones[leg["thigh"]].head
+            p_k = amw @ arm_obj.pose.bones[leg["calf"]].head
+            p_a = amw @ arm_obj.pose.bones[leg["foot"]].head
+            p_ft = amw @ arm_obj.pose.bones[leg["foot"]].tail
+            d["hip"][i] = [float(p_h.x), float(p_h.y), float(p_h.z)]
+            d["knee"][i] = [float(p_k.x), float(p_k.y), float(p_k.z)]
+            d["ankle"][i] = [float(p_a.x), float(p_a.y), float(p_a.z)]
+            v_f = p_ft - p_a
+            d["foot_fwd"][i] = [float(v_f.x), float(v_f.y), float(v_f.z)]
 
-    # Pass 2: Smooth vertical grounding so lowest foot sits naturally on floor without spikes
-    min_z_per_frame = np.min(np.stack([foot_pos[fn][:, 2] for fn in foot_names], axis=0), axis=0)
-    z_shift = target_bone_floor_z - min_z_per_frame
-    # Only pull down mildly when hovering, never snap-down during a real jump (min_z > 0.18m)
-    z_shift = np.where(min_z_per_frame > 0.18, 0.0, z_shift)
-    z_shift = _smooth_track_savgol_like(z_shift[:, None], window=9)[:, 0]
-    # Hard safety floor after smoothing so no foot bone penetrates y < 0
-    post_z = min_z_per_frame + z_shift
-    z_shift += np.where(post_z < 0.004, 0.004 - post_z, 0.0)
-    z_shift = _smooth_track_savgol_like(z_shift[:, None], window=5)[:, 0]
+    # Pass 2: True sole-aware vertical grounding of hips (brings lowest boot sole flush onto z=0 without toe dip)
+    min_sole_z = np.min(
+        np.stack([fk_data[leg["side"]]["ankle"][:, 2] - leg["rest_ankle_z"] for leg in valid_legs], axis=0),
+        axis=0,
+    )
+    # Target sole z = +0.028m so mesh sole sits visually flush on y=0 while toe_l stays strictly >= 0.0m
+    z_shift = np.where(min_sole_z > 0.22, 0.0, 0.028 - min_sole_z)
+    z_shift = _smooth_track_savgol_like(z_shift[:, None], window=11)[:, 0]
+    post_sole_z = min_sole_z + z_shift
+    z_shift += np.where(post_sole_z < 0.018, 0.018 - post_sole_z, 0.0)
+    z_shift = _smooth_track_savgol_like(z_shift[:, None], window=7)[:, 0]
 
-    # Pass 3: Stance-foot horizontal pinning (damp XY drift when a foot is planted on the floor)
-    xy_shift = np.zeros((n_frames, 2), dtype=np.float64)
-    left_cands = [fn for fn in foot_names if fn.endswith("_l")]
-    right_cands = [fn for fn in foot_names if fn.endswith("_r")]
-    stance_groups = [g for g in (left_cands, right_cands) if g]
-    anchor_xy: dict[int, np.ndarray | None] = {gi: None for gi in range(len(stance_groups))}
-    prev_xy = np.zeros(2, dtype=np.float64)
-    dt = 1.0 / max(fps, 1.0)
-    for i in range(n_frames):
-        corr_list = []
-        for gi, grp in enumerate(stance_groups):
-            best_fn = min(grp, key=lambda fn: float(foot_pos[fn][i, 2] + z_shift[i]))
-            cur_z = float(foot_pos[best_fn][i, 2] + z_shift[i])
-            cur_xy = foot_pos[best_fn][i, :2] + prev_xy
-            if i > 0:
-                raw_spd = float(np.linalg.norm(foot_pos[best_fn][i, :2] - foot_pos[best_fn][i - 1, :2])) / dt
-            else:
-                raw_spd = 0.0
-            in_contact = (cur_z <= 0.065) and (raw_spd <= 1.0)
-            if in_contact:
-                if anchor_xy[gi] is None:
-                    anchor_xy[gi] = cur_xy.copy()
-                corr_list.append(anchor_xy[gi] - cur_xy)
-            else:
-                anchor_xy[gi] = None
-        if corr_list:
-            step_corr = np.mean(corr_list, axis=0)
-            prev_xy = prev_xy + 0.85 * step_corr
-        xy_shift[i] = prev_xy
-
-    xy_shift = _smooth_track_savgol_like(xy_shift, window=9)
-
-    adjusted = 0
+    # Apply grounded hips translation & update sampled hip/knee/ankle Z
     for i, f in enumerate(range(frame_start, frame_end + 1)):
-        delta_w = Vector((float(xy_shift[i, 0]), float(xy_shift[i, 1]), float(z_shift[i])))
-        if delta_w.length > 1e-5:
-            new_world = Vector(hips_world_loc[i].tolist()) + delta_w
-            hips_pb.location = rest_inv @ new_world
-            hips_pb.keyframe_insert(data_path="location", frame=f)
-            adjusted += 1
+        new_world = Vector((float(hips_world_loc[i, 0]), float(hips_world_loc[i, 1]), float(hips_world_loc[i, 2] + z_shift[i])))
+        hips_pb.location = rest_inv @ new_world
+        hips_pb.keyframe_insert(data_path="location", frame=f)
+        for leg in valid_legs:
+            fk_data[leg["side"]]["hip"][i, 2] += z_shift[i]
+            fk_data[leg["side"]]["knee"][i, 2] += z_shift[i]
+            fk_data[leg["side"]]["ankle"][i, 2] += z_shift[i]
 
-    return {"adjusted_frames": adjusted, "feet_checked": foot_names, "target_bone_floor_z": round(target_bone_floor_z, 4)}
+    # Pass 3: Build smooth contact-locked ankle targets + solve 2-Bone Analytical Leg IK
+    dt = 1.0 / max(fps, 1.0)
+    ik_summary: dict[str, Any] = {}
+    for leg in valid_legs:
+        side = leg["side"]
+        hip_arr = _smooth_track_savgol_like(fk_data[side]["hip"], window=7)
+        knee_arr = _smooth_track_savgol_like(fk_data[side]["knee"], window=9)
+        ankle_raw = fk_data[side]["ankle"]
+        foot_fwd_sm = _smooth_track_savgol_like(fk_data[side]["foot_fwd"], window=13)
+        rest_az = leg["rest_ankle_z"]
+        l1, l2 = leg["l1"], leg["l2"]
+        max_reach = 0.985 * (l1 + l2)
+        min_reach = abs(l1 - l2) + 0.02
+
+        # Smooth raw ankle trajectory first to kill high-frequency MoMask swing jerk
+        ankle_sm = _smooth_track_savgol_like(ankle_raw, window=11)
+
+        # Detect planted stance intervals (low height AND moderate XY speed)
+        vel_xy = np.zeros(n_frames, dtype=np.float64)
+        vel_xy[1:] = np.linalg.norm(ankle_sm[1:, :2] - ankle_sm[:-1, :2], axis=1) / dt
+        vel_xy[0] = vel_xy[1]
+        sole_h = ankle_sm[:, 2] - rest_az
+        raw_contact = (sole_h <= 0.095) & (vel_xy <= 1.15)
+
+        # Morphological cleanup: close tiny 1-2 frame gaps, drop tiny <3 frame blips
+        contact = raw_contact.copy()
+        for t in range(1, n_frames - 1):
+            if contact[t - 1] and contact[t + 1]:
+                contact[t] = True
+        segments: list[tuple[int, int]] = []
+        t = 0
+        while t < n_frames:
+            if contact[t]:
+                s = t
+                while t < n_frames and contact[t]:
+                    t += 1
+                if (t - s) >= 3:
+                    segments.append((s, t - 1))
+            else:
+                t += 1
+
+        # Build locked ankle target with reachability-gated release + smooth cosine blend!
+        # Never hold a foot locked once hips lunge beyond 0.93*(l1+l2), or max_reach rips the foot free!
+        target_ankle = ankle_sm.copy()
+        lock_weight = np.zeros(n_frames, dtype=np.float64)
+        blend_len = 8
+        safe_lock_reach = 0.93 * (l1 + l2)
+        for s, e in segments:
+            anchor_xy = np.median(ankle_sm[s : e + 1, :2], axis=0)
+            anchor_pt = np.array([anchor_xy[0], anchor_xy[1], rest_az + 0.028], dtype=np.float64)
+            # Trim segment endpoints wherever anchor exceeds comfortable leg reach from hip
+            reach_ok = [
+                idx for idx in range(s, e + 1)
+                if float(np.linalg.norm(anchor_pt - hip_arr[idx])) <= safe_lock_reach
+            ]
+            if len(reach_ok) < 3:
+                continue
+            s_eff, e_eff = reach_ok[0], reach_ok[-1]
+            # Recompute anchor on reachable sub-segment
+            anchor_xy = np.median(ankle_sm[s_eff : e_eff + 1, :2], axis=0)
+            anchor_pt = np.array([anchor_xy[0], anchor_xy[1], rest_az + 0.028], dtype=np.float64)
+            for idx in range(max(0, s_eff - blend_len), min(n_frames, e_eff + blend_len + 1)):
+                if idx < s_eff:
+                    u = (idx - (s_eff - blend_len)) / float(blend_len)
+                    w = 0.5 * (1.0 - math.cos(math.pi * max(0.0, min(1.0, u))))
+                elif idx > e_eff:
+                    u = ((e_eff + blend_len) - idx) / float(blend_len)
+                    w = 0.5 * (1.0 - math.cos(math.pi * max(0.0, min(1.0, u))))
+                else:
+                    w = 1.0
+                # Smoothly attenuate lock weight as hip approaches max reach
+                d_to_anchor = float(np.linalg.norm(anchor_pt - hip_arr[idx]))
+                if d_to_anchor > safe_lock_reach * 0.92:
+                    fade = max(0.0, 1.0 - (d_to_anchor - safe_lock_reach * 0.92) / max(0.08 * safe_lock_reach, 1e-4))
+                    w *= fade
+                if w > lock_weight[idx]:
+                    lock_weight[idx] = w
+                    target_ankle[idx] = (1.0 - w) * ankle_sm[idx] + w * anchor_pt
+
+        # Double triangular pass (~Gaussian C^2 filter) on IK ankle target to keep jerk smooth (< 150 m/s^3)
+        target_ankle = _smooth_track_savgol_like(_smooth_track_savgol_like(target_ankle, window=9), window=7)
+        target_ankle[:, 2] = np.maximum(target_ankle[:, 2], rest_az + 0.020)
+
+        # Build temporally-continuous knee pole vectors (prevents 1-frame 180-deg knee flips!)
+        pole_arr = np.zeros((n_frames, 3), dtype=np.float64)
+        for i in range(n_frames):
+            H_i = Vector(hip_arr[i].tolist())
+            T_i = Vector(target_ankle[i].tolist())
+            D_i = T_i - H_i
+            D_hat_i = D_i.normalized() if D_i.length > 1e-5 else Vector((0.0, 0.0, -1.0))
+            K_fk_i = Vector(knee_arr[i].tolist())
+            # Blend FK knee offset with smoothed foot-forward direction so pole never vanishes near straight knee
+            p_fk = (K_fk_i - H_i) - ((K_fk_i - H_i).dot(D_hat_i)) * D_hat_i
+            fwd_i = Vector((float(foot_fwd_sm[i, 0]), float(foot_fwd_sm[i, 1]), 0.0))
+            if fwd_i.length > 1e-4:
+                fwd_i.normalize()
+            else:
+                fwd_i = Vector((0.0, -1.0, 0.0))
+            p_fwd = fwd_i - fwd_i.dot(D_hat_i) * D_hat_i
+            if p_fwd.length > 1e-4:
+                p_fwd.normalize()
+            p_comb = p_fk + 0.15 * p_fwd
+            if p_comb.length < 1e-4:
+                p_comb = p_fwd if p_fwd.length > 1e-4 else Vector((0.0, -1.0, 0.0))
+            p_comb.normalize()
+            if i > 0 and float(np.dot(pole_arr[i - 1], [p_comb.x, p_comb.y, p_comb.z])) < 0.0:
+                p_comb = -p_comb
+            pole_arr[i] = [float(p_comb.x), float(p_comb.y), float(p_comb.z)]
+        pole_arr = _smooth_track_savgol_like(pole_arr, window=11)
+
+        # Solve 2-Bone Analytical Law-of-Cosines IK per frame
+        th_quats: list[Quaternion] = []
+        ca_quats: list[Quaternion] = []
+        ft_quats: list[Quaternion] = []
+        for i, f in enumerate(range(frame_start, frame_end + 1)):
+            scene.frame_set(f)
+            bpy.context.view_layer.update()
+            amw = arm_obj.matrix_world
+            amw_inv = amw.inverted()
+
+            H = Vector(hip_arr[i].tolist())
+            T = Vector(target_ankle[i].tolist())
+            D = T - H
+            dist = D.length
+            if dist < 1e-5:
+                D = Vector((0.0, 0.0, -min_reach))
+                dist = min_reach
+            # Smooth C-infinity Soft-IK reach limit (eliminates sqrt(1-cos^2) knee-pop jerk singularity!)
+            d0 = 0.88 * (l1 + l2)
+            d_max = 0.972 * (l1 + l2)
+            if dist > d0:
+                span = max(d_max - d0, 1e-4)
+                d_clamped = d0 + span * (1.0 - math.exp(-(dist - d0) / span))
+            else:
+                d_clamped = max(min_reach, dist)
+            D_hat = D / dist
+            T_clamped = H + D_hat * d_clamped
+
+            p_raw = Vector(pole_arr[i].tolist())
+            pole = p_raw - p_raw.dot(D_hat) * D_hat
+            if pole.length < 1e-4:
+                pole = Vector((0.0, -1.0, 0.0))
+            pole.normalize()
+
+            cos_a = max(-1.0, min(1.0, (l1 * l1 + d_clamped * d_clamped - l2 * l2) / max(2.0 * l1 * d_clamped, 1e-6)))
+            sin_a = math.sqrt(max(0.0, 1.0 - cos_a * cos_a))
+            K_ik = H + l1 * (cos_a * D_hat + sin_a * pole)
+
+            mat3_inv = amw_inv.to_3x3()
+            th_dir = (mat3_inv @ (K_ik - H)).normalized()
+            ca_dir = (mat3_inv @ (T_clamped - K_ik)).normalized()
+
+            pb_th = arm_obj.pose.bones[leg["thigh"]]
+            pb_ca = arm_obj.pose.bones[leg["calf"]]
+            pb_ft = arm_obj.pose.bones[leg["foot"]]
+
+            pole_arm = (mat3_inv @ pole).normalized()
+            q_th = _solve_bone_basis_local_quat(pb_th, th_dir, pole_arm)
+            pb_th.rotation_quaternion = q_th
+            bpy.context.view_layer.update()
+            q_ca = _solve_bone_basis_local_quat(pb_ca, ca_dir, pole_arm)
+            pb_ca.rotation_quaternion = q_ca
+            bpy.context.view_layer.update()
+
+            # Twist-free flat-sole foot orientation: rotate exact rest foot vector by pelvis horizontal yaw!
+            hips_pb_cur = arm_obj.pose.bones[hips_name]
+            hips_delta_q = (hips_pb_cur.matrix.to_quaternion() @ hips_pb_cur.bone.matrix_local.to_quaternion().inverted()).normalized()
+            pelvis_fwd = hips_delta_q @ Vector((0.0, -1.0, 0.0))
+            pelvis_fwd.z = 0.0
+            yaw_rad = math.atan2(pelvis_fwd.y, pelvis_fwd.x) + math.pi / 2.0 if pelvis_fwd.length > 1e-4 else 0.0
+            yaw_q = Quaternion(Vector((0.0, 0.0, 1.0)), yaw_rad)
+            # Keep rest foot forward pitch slightly lifted (+0.12 z) so toe stays >= 0 while boot sole is flush on floor
+            rf = leg["rest_ft_dir"].copy()
+            ft_target_arm = (yaw_q @ Vector((rf.x, rf.y, max(-0.42, rf.z + 0.14)))).normalized()
+            up_arm = (mat3_inv @ Vector((0.0, 0.0, 1.0))).normalized()
+            q_ft = _solve_bone_basis_local_quat(pb_ft, ft_target_arm, up_arm)
+            pb_ft.rotation_quaternion = q_ft
+
+            th_quats.append(q_th.copy())
+            ca_quats.append(q_ca.copy())
+            ft_quats.append(q_ft.copy())
+
+        # Hemisphere-align & double-smooth solved leg IK quaternions, then overwrite keyframes cleanly
+        for bname, qlist in ((leg["thigh"], th_quats), (leg["calf"], ca_quats), (leg["foot"], ft_quats)):
+            q_sm = _smooth_quats(_smooth_quats(qlist, window=9), window=5)
+            pb = arm_obj.pose.bones[bname]
+            pb.rotation_mode = "QUATERNION"
+            for i, f in enumerate(range(frame_start, frame_end + 1)):
+                pb.rotation_quaternion = q_sm[i]
+                pb.keyframe_insert(data_path="rotation_quaternion", frame=f)
+
+        ik_summary[side] = {"contact_segments": segments, "locked_frames": int(np.sum(lock_weight > 0.5))}
+
+    return {"adjusted_frames": n_frames, "leg_ik": ik_summary}
 
 
 def _bake_secondary_spring_chains(
@@ -351,6 +585,60 @@ def _bake_secondary_spring_chains(
             pb.keyframe_insert(data_path="rotation_quaternion", frame=f)
 
     return len(sec_bones)
+
+
+def _fix_glb_quaternion_hemispheres(glb_path: Path) -> int:
+    """Enforce q[k] . q[k-1] >= 0 across all glTF animation rotation samplers (zero 3D pose change)."""
+    raw = bytearray(glb_path.read_bytes())
+    if len(raw) < 20 or raw[:4] != b"glTF":
+        return 0
+    j_len, j_type = struct.unpack_from("<II", raw, 12)
+    if j_type != 0x4E4F534A:
+        return 0
+    gltf = json.loads(raw[20 : 20 + j_len].decode("utf-8"))
+    bin_off = 20 + j_len
+    if bin_off + 8 > len(raw):
+        return 0
+    b_len, b_type = struct.unpack_from("<II", raw, bin_off)
+    if b_type != 0x004E4942:
+        return 0
+    bin_start = bin_off + 8
+
+    accessors = gltf.get("accessors") or []
+    bvs = gltf.get("bufferViews") or []
+    flips = 0
+    seen_acc: set[int] = set()
+    for anim in gltf.get("animations") or []:
+        samplers = anim.get("samplers") or []
+        for ch in anim.get("channels") or []:
+            if (ch.get("target") or {}).get("path") != "rotation":
+                continue
+            s_idx = ch.get("sampler")
+            if s_idx is None or not (0 <= s_idx < len(samplers)):
+                continue
+            acc_idx = samplers[s_idx].get("output")
+            if acc_idx is None or acc_idx in seen_acc or not (0 <= acc_idx < len(accessors)):
+                continue
+            seen_acc.add(acc_idx)
+            acc = accessors[acc_idx]
+            if acc.get("type") != "VEC4" or acc.get("componentType") != 5126:
+                continue
+            bv = bvs[acc["bufferView"]]
+            count = int(acc.get("count", 0))
+            stride = int(bv.get("byteStride") or 16)
+            base = bin_start + int(bv.get("byteOffset", 0)) + int(acc.get("byteOffset", 0))
+            prev = None
+            for k in range(count):
+                pos = base + k * stride
+                q = struct.unpack_from("<ffff", raw, pos)
+                if prev is not None and (q[0] * prev[0] + q[1] * prev[1] + q[2] * prev[2] + q[3] * prev[3]) < 0.0:
+                    q = (-q[0], -q[1], -q[2], -q[3])
+                    struct.pack_into("<ffff", raw, pos, *q)
+                    flips += 1
+                prev = q
+    if flips > 0:
+        glb_path.write_bytes(bytes(raw))
+    return flips
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -586,6 +874,14 @@ def main(argv: list[str] | None = None) -> int:
 
     bpy.ops.object.mode_set(mode="OBJECT")
 
+    # Force LINEAR interpolation on all action keyframes to prevent Bezier overshoot / quaternion flips
+    for layer in getattr(action, "layers", []):
+        for strip_l in getattr(layer, "strips", []):
+            for cbag in getattr(strip_l, "channelbags", []):
+                for fc in getattr(cbag, "fcurves", []):
+                    for kp in fc.keyframe_points:
+                        kp.interpolation = "LINEAR"
+
     # Push action cleanly into NLA starting at frame 0 so glTF timestamps begin at 0.000s
     track = ad.nla_tracks.new()
     track.name = args.clip_name
@@ -602,10 +898,14 @@ def main(argv: list[str] | None = None) -> int:
         export_animation_mode="NLA_TRACKS",
         export_frame_step=1,
         export_force_sampling=True,
+        export_optimize_animation_size=False,
         export_normals=True,
         export_texcoords=True,
         export_materials="EXPORT",
     )
+    n_flips = _fix_glb_quaternion_hemispheres(args.out)
+    if n_flips:
+        print(f"[retarget] hemisphere-aligned {n_flips} glTF rotation keyframes")
     print(f"pass: retargeted clip '{args.clip_name}' ({frame_count} frames @ {fps}fps) -> {args.out}")
     return 0
 
