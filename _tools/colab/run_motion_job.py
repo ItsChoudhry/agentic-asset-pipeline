@@ -354,8 +354,8 @@ def _run_momask_job(repo_dir: Path, venv_py: Path, job: dict[str, Any]) -> Path:
         zip_path = t2m_dir / "humanml3d_models.zip"
         _run(
             [
-                str(venv_py), "-m", "gdown", "--fuzzy",
-                "https://drive.google.com/file/d/1vXS7SHJBgWPt59wupQ5UUzhFObrnGkQ0/view?usp=sharing",
+                str(venv_py), "-m", "gdown",
+                "1vXS7SHJBgWPt59wupQ5UUzhFObrnGkQ0",
                 "-O", str(zip_path),
             ],
             cwd=t2m_dir,
