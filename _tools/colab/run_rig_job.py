@@ -128,12 +128,13 @@ def _setup_mia() -> tuple[Path, Path]:
         _run([uv_bin, "pip", "install", "--python", str(venv_py), "-r", str(req)], cwd=repo_dir)
     _run([uv_bin, "pip", "install", "--python", str(venv_py), "huggingface_hub", "trimesh", "pygltflib"])
 
-    # Pre-download weights via huggingface_hub
-    dl_code = (
-        "from huggingface_hub import snapshot_download; "
-        f"snapshot_download('jasongzy/Make-It-Animatable', local_dir={str(repo_dir / 'output')!r})"
-    )
-    _run([str(venv_py), "-c", dl_code], cwd=repo_dir)
+    # Pre-download weights & data/Mixamo/bones.fbx to repo root via huggingface_hub
+    if not (repo_dir / "data" / "Mixamo" / "bones.fbx").is_file():
+        dl_code = (
+            "from huggingface_hub import snapshot_download; "
+            f"snapshot_download('jasongzy/Make-It-Animatable', local_dir={str(repo_dir)!r})"
+        )
+        _run([str(venv_py), "-c", dl_code], cwd=repo_dir)
     marker.write_text("ok\n", encoding="utf-8")
     return repo_dir, venv_py
 
@@ -219,41 +220,58 @@ def _run_mia_job(repo_dir: Path, venv_py: Path, job: dict[str, Any]) -> Path:
     env = os.environ.copy()
     env["MPLBACKEND"] = "Agg"
 
-    # Invoke Make-It-Animatable headless inference entrypoint (supports both v2 & v1 repo layouts)
+    # Self-heal legacy nested output/data & output/output layout if present from earlier run
+    if not (repo_dir / "data" / "Mixamo" / "bones.fbx").is_file():
+        nested_data = repo_dir / "output" / "data"
+        nested_out = repo_dir / "output" / "output"
+        if nested_data.is_dir():
+            shutil.copytree(nested_data, repo_dir / "data", dirs_exist_ok=True)
+        if nested_out.is_dir():
+            shutil.copytree(nested_out, repo_dir / "output", dirs_exist_ok=True)
+        if not (repo_dir / "data" / "Mixamo" / "bones.fbx").is_file():
+            dl_code = (
+                "from huggingface_hub import snapshot_download; "
+                f"snapshot_download('jasongzy/Make-It-Animatable', local_dir={str(repo_dir)!r})"
+            )
+            _run([str(venv_py), "-c", dl_code], cwd=repo_dir)
+
     driver = (
         "import sys, os, shutil\n"
         "from pathlib import Path\n"
         f"repo = Path({str(repo_dir)!r})\n"
         "sys.path.insert(0, str(repo))\n"
+        "os.chdir(str(repo))\n"
         f"in_mesh = Path({str(in_mesh)!r})\n"
         f"out_path = Path({str(out_path)!r})\n"
-        "out_dir = out_path.parent / 'mia_work'\n"
-        "out_dir.mkdir(parents=True, exist_ok=True)\n"
-        "if (repo / 'app_v2.py').is_file():\n"
-        "    import app_v2\n"
-        "    if hasattr(app_v2, 'pipeline'):\n"
-        "        res = app_v2.pipeline(str(in_mesh), no_fingers=False, is_gs=False, reset_to_rest=True)\n"
-        "    elif hasattr(app_v2, 'run_pipeline'):\n"
-        "        res = app_v2.run_pipeline(str(in_mesh))\n"
-        "    else:\n"
-        "        raise RuntimeError('MIA app_v2 missing pipeline() entrypoint')\n"
-        "elif (repo / 'app.py').is_file():\n"
-        "    import app\n"
-        "    res = app.pipeline(str(in_mesh), no_fingers=False, is_gs=False, reset_to_rest=True)\n"
-        "else:\n"
-        "    raise RuntimeError('Could not locate Make-It-Animatable entrypoint')\n"
-        "cand = None\n"
-        "if isinstance(res, (list, tuple)):\n"
-        "    for item in res:\n"
-        "        if isinstance(item, (str, Path)) and Path(item).is_file() and Path(item).suffix.lower() in ('.glb', '.fbx'):\n"
-        "            cand = Path(item)\n"
-        "            break\n"
-        "elif isinstance(res, (str, Path)) and Path(res).is_file():\n"
-        "    cand = Path(res)\n"
-        "if cand is None:\n"
-        "    raise RuntimeError(f'MIA returned unexpected output: {res!r}')\n"
-        "shutil.copy2(cand, out_path)\n"
-        "print(f'MIA_OUT={out_path}')\n"
+        "import app\n"
+        "app.init_models()\n"
+        "db = app.DB()\n"
+        "for _ in app._pipeline(\n"
+        "    str(in_mesh),\n"
+        "    is_gs=False,\n"
+        "    opacity_threshold=0.01,\n"
+        "    no_fingers=False,\n"
+        "    rest_pose_type='No',\n"
+        "    ignore_pose_parts=['Head'],\n"
+        "    input_normal=False,\n"
+        "    bw_fix=True,\n"
+        "    bw_vis_bone='Head',\n"
+        "    reset_to_rest=False,\n"
+        "    animation_file=None,\n"
+        "    retarget=False,\n"
+        "    inplace=True,\n"
+        "    db=db,\n"
+        "):\n"
+        "    pass\n"
+        "out_dir = Path(db.output_dir) if getattr(db, 'output_dir', None) else repo\n"
+        "cands = sorted(list(out_dir.glob('**/*.glb')) + list(out_dir.glob('**/*.fbx')), key=lambda p: p.stat().st_mtime, reverse=True)\n"
+        "print('MIA_OUTPUTS:', [str(p) for p in cands])\n"
+        "preferred = [p for p in cands if p.suffix.lower() == '.fbx'] or cands\n"
+        "if not preferred:\n"
+        "    raise RuntimeError(f'MIA produced no rigged GLB/FBX in {out_dir}')\n"
+        "best = preferred[0]\n"
+        "shutil.copy2(best, out_path)\n"
+        "print(f'MIA_OUT={best} -> {out_path} ({out_path.stat().st_size} bytes)')\n"
     )
     _run([str(venv_py), "-c", driver], cwd=repo_dir, env=env)
     return out_path
