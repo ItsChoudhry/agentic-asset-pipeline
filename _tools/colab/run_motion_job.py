@@ -176,15 +176,15 @@ def _setup_momask() -> tuple[Path, Path]:
             "git+https://github.com/openai/CLIP.git",
         ]
     )
-    # Patch obsolete numpy.core.umath_tests import in visualization/Animation.py on NumPy 1.26+
+    # Patch obsolete numpy.core.umath_tests import with np.matmul shim on NumPy 1.26+
     anim_py = repo_dir / "visualization" / "Animation.py"
     if anim_py.is_file():
         txt = anim_py.read_text(encoding="utf-8")
-        if "import numpy.core.umath_tests" in txt:
-            anim_py.write_text(
-                txt.replace("import numpy.core.umath_tests as ut", "ut = None"),
-                encoding="utf-8",
-            )
+        shim_line = "import types as _t; ut = _t.SimpleNamespace(matrix_multiply=np.matmul)"
+        if "import numpy.core.umath_tests as ut" in txt:
+            anim_py.write_text(txt.replace("import numpy.core.umath_tests as ut", shim_line), encoding="utf-8")
+        elif "ut = None" in txt:
+            anim_py.write_text(txt.replace("ut = None", shim_line), encoding="utf-8")
     # Download official pretrained checkpoints via repo helper script if present
     for dl_name in ("download_model.sh", "download_glove.sh", "download_evaluator.sh"):
         dl_sh = repo_dir / "prepare" / dl_name
@@ -336,15 +336,15 @@ def _run_momask_job(repo_dir: Path, venv_py: Path, job: dict[str, Any]) -> Path:
     work_dir = out_json.parent / f"momask_seed_{seed}"
     work_dir.mkdir(parents=True, exist_ok=True)
 
-    # Patch obsolete numpy.core.umath_tests import if still present
+    # Patch obsolete numpy.core.umath_tests import with np.matmul shim
     anim_py = repo_dir / "visualization" / "Animation.py"
     if anim_py.is_file():
         txt = anim_py.read_text(encoding="utf-8")
-        if "import numpy.core.umath_tests" in txt:
-            anim_py.write_text(
-                txt.replace("import numpy.core.umath_tests as ut", "ut = None"),
-                encoding="utf-8",
-            )
+        shim_line = "import types as _t; ut = _t.SimpleNamespace(matrix_multiply=np.matmul)"
+        if "import numpy.core.umath_tests as ut" in txt:
+            anim_py.write_text(txt.replace("import numpy.core.umath_tests as ut", shim_line), encoding="utf-8")
+        elif "ut = None" in txt:
+            anim_py.write_text(txt.replace("ut = None", shim_line), encoding="utf-8")
     # Ensure MoMask HumanML3D (t2m) pretrained checkpoints exist
     if not (repo_dir / "checkpoints" / "t2m" / "t2m_nlayer8_nhead6_ld384_ff1024_cdp0.1_rvq6ns" / "opt.txt").is_file():
         t2m_dir = repo_dir / "checkpoints" / "t2m"
