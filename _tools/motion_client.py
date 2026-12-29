@@ -72,6 +72,8 @@ def run_colab_motion_job(
     high_mem: bool = True,
     session_name: str = "af-motion",
     keep_alive: bool = False,
+    report_out: Path | None = None,
+    save_candidates_dir: Path | None = None,
     colab_bin: str | None = None,
 ) -> dict[str, Any]:
     bin_path = colab_bin or gen3d_client.find_colab_cli()
@@ -152,8 +154,10 @@ def run_colab_motion_job(
 
             # Download all rollout candidates and rank via RLVR Best-of-N
             cand_records: list[dict[str, Any]] = []
+            if save_candidates_dir is not None:
+                save_candidates_dir.mkdir(parents=True, exist_ok=True)
             for j in jobs_list:
-                local_c = tmp_dir / f"{j['id']}.json"
+                local_c = (save_candidates_dir / f"{j['id']}.json") if save_candidates_dir is not None else (tmp_dir / f"{j['id']}.json")
                 gen3d_client._run_colab(["download", "-s", session_name, j["out_motion"], str(local_c)], colab_bin=bin_path, check=True)
                 cand_records.append(score_motion_track_file(local_c))
 
@@ -161,21 +165,31 @@ def run_colab_motion_job(
             winner = ranked[0]
             out_motion.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(winner["path"], out_motion)
-            return {
+            report = {
                 "engine": engine,
+                "prompt": prompt,
+                "duration_sec": duration_sec,
+                "seeds": use_seeds,
                 "winner": winner["id"],
                 "out_motion": str(out_motion),
                 "candidates_ranked": [
                     {
                         "id": r["id"],
+                        "path": r["path"],
                         "rank": r["rank"],
                         "gated_reward": r["rlvr_rewards"]["gated_reward"],
                         "raw_composite_reward": r["rlvr_rewards"]["raw_composite_reward"],
                         "grpo_advantage": r["grpo_advantage"],
+                        "details": r["rlvr_rewards"].get("details", {}),
+                        "checks": r.get("checks", []),
                     }
                     for r in ranked
                 ],
             }
+            if report_out is not None:
+                report_out.parent.mkdir(parents=True, exist_ok=True)
+                report_out.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+            return report
     finally:
         if provisioned and not keep_alive:
             gen3d_client._run_colab(["stop", "-s", session_name], colab_bin=bin_path, check=False)
@@ -189,6 +203,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--duration", type=float, default=3.5)
     parser.add_argument("--seeds", type=str, default="42", help="Comma-separated seeds for Best-of-N rollouts")
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--report-out", type=Path, default=None, help="Optional clean JSON path for full Best-of-N RLVR report")
+    parser.add_argument("--save-candidates-dir", type=Path, default=None, help="Optional directory to archive all seed rollout JSONs")
     parser.add_argument("--gpu", default="T4")
     parser.add_argument("--no-high-mem", action="store_true")
     parser.add_argument("--session", default="af-motion")
@@ -207,6 +223,8 @@ def main(argv: list[str] | None = None) -> int:
         high_mem=not args.no_high_mem,
         session_name=args.session,
         keep_alive=args.keep_alive,
+        report_out=args.report_out,
+        save_candidates_dir=args.save_candidates_dir,
     )
     print(json.dumps(res, indent=2))
     return 0
