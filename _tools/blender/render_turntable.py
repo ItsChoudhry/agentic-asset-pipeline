@@ -403,9 +403,9 @@ def _blender_main() -> int:
         for obj in meshes:
             obj.hide_render = False
 
-        # Mandatory 1:1 Head/Face/Hair Close-Up Row for high-poly humanoid characters
+        # Mandatory 1:1 Head/Face/Hair Close-Up Row for high-poly full-body humanoid characters
         is_tall_char = (
-            sz_y[1] >= 1.15 * max(sz_y[0], sz_y[2], 1e-4)
+            sz_y[1] >= 1.55 * max(sz_y[0], sz_y[2], 1e-4)
             and total_tris >= 2500
         )
         if args.head_closeup or is_tall_char:

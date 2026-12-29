@@ -103,12 +103,78 @@ def _normalize_object_height(obj: bpy.types.Object, target_height: float) -> Non
     obj.data.update()
 
 
+def _clone_material_with_pbr(
+    src_mat: bpy.types.Material | None,
+    new_name: str,
+    roughness: float,
+    metallic: float,
+    fallback_base: tuple[float, float, float, float],
+    override_image: bpy.types.Image | None = None,
+) -> bpy.types.Material:
+    """Create a clean Raylib-safe Principled BSDF preserving source BaseColor/Normal images."""
+    mat = bpy.data.materials.new(name=new_name)
+    mat.use_nodes = True
+    nt = mat.node_tree
+    nt.nodes.clear()
+    out_n = nt.nodes.new("ShaderNodeOutputMaterial")
+    bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
+    bsdf.inputs["Base Color"].default_value = fallback_base
+    bsdf.inputs["Roughness"].default_value = roughness
+    bsdf.inputs["Metallic"].default_value = metallic
+
+    base_img = override_image
+    normal_img = None
+    if src_mat is not None and getattr(src_mat, "node_tree", None) is not None:
+        src_bsdf = next((n for n in src_mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None)
+        if src_bsdf is not None:
+            def _find_upstream_image(sock):
+                if sock is None or not sock.is_linked:
+                    return None
+                stack = [sock.links[0].from_node]
+                seen = set()
+                while stack:
+                    n = stack.pop()
+                    if n.name in seen:
+                        continue
+                    seen.add(n.name)
+                    if n.type == "TEX_IMAGE" and getattr(n, "image", None) is not None:
+                        return n.image
+                    for inp in n.inputs:
+                        if inp.is_linked:
+                            stack.append(inp.links[0].from_node)
+                return None
+
+            if base_img is None:
+                base_img = _find_upstream_image(src_bsdf.inputs.get("Base Color"))
+            normal_img = _find_upstream_image(src_bsdf.inputs.get("Normal"))
+
+    if base_img is not None:
+        tex = nt.nodes.new("ShaderNodeTexImage")
+        tex.image = base_img
+        nt.links.new(tex.outputs["Color"], bsdf.inputs["Base Color"])
+    if normal_img is not None:
+        ntex = nt.nodes.new("ShaderNodeTexImage")
+        ntex.image = normal_img
+        if getattr(normal_img, "colorspace_settings", None):
+            normal_img.colorspace_settings.name = "Non-Color"
+        nmap = nt.nodes.new("ShaderNodeNormalMap")
+        nmap.inputs["Strength"].default_value = 0.65
+        nt.links.new(ntex.outputs["Color"], nmap.inputs["Color"])
+        nt.links.new(nmap.outputs["Normal"], bsdf.inputs["Normal"])
+
+    nt.links.new(bsdf.outputs["BSDF"], out_n.inputs["Surface"])
+    mat.roughness = roughness
+    mat.metallic = metallic
+    return mat
+
+
 def _stitch_modular_head_onto_body(
     body_obj: bpy.types.Object,
     head_obj: bpy.types.Object,
-    neck_ratio: float = 0.815,
+    neck_ratio: float = 0.805,
+    head_scale_mult: float = 1.08,
 ) -> tuple[bpy.types.Object, float]:
-    """Trim body above neck_ratio*H, scale & seat dedicated Head+Hair onto the neck collar."""
+    """Trim body above neck_ratio*H, preserve native Head+Hair & Body PBR textures, and stitch cleanly."""
     b_mn, b_mx, b_sz = _world_bbox_bl(body_obj)
     neck_z = b_mn.z + b_sz.z * neck_ratio
     old_head_h = max(b_mx.z - neck_z, b_sz.z * 0.165)
@@ -127,7 +193,7 @@ def _stitch_modular_head_onto_body(
     # Remove body's low-detail head polygons above neck_z
     bm = bmesh.new()
     bm.from_mesh(body_obj.data)
-    del_faces = [f for f in bm.faces if f.calc_center_median().z > neck_z + b_sz.z * 0.015]
+    del_faces = [f for f in bm.faces if f.calc_center_median().z > neck_z + b_sz.z * 0.012]
     if del_faces:
         bmesh.ops.delete(bm, geom=del_faces, context="FACES")
     loose = [v for v in bm.verts if not v.link_faces]
@@ -139,7 +205,7 @@ def _stitch_modular_head_onto_body(
 
     # Scale & align dedicated Head+Hair onto the neck collar (with slight overlap for seamless join)
     h_mn, h_mx, h_sz = _world_bbox_bl(head_obj)
-    target_head_h = old_head_h * 1.12  # includes neck overlap & spiky hair crown
+    target_head_h = old_head_h * head_scale_mult
     s = target_head_h / max(h_sz.z, 1e-4)
     h_cx = 0.5 * (h_mn.x + h_mx.x)
     h_cy = 0.5 * (h_mn.y + h_mx.y)
@@ -150,7 +216,51 @@ def _stitch_modular_head_onto_body(
         v.co.z = (v.co.z - h_mn.z) * s + (neck_z - overlap_z)
     head_obj.data.update()
 
-    # Tag semantic vertex groups before joining so hair/face/body stay separable
+    # Split Head+Hair into mat_face (roughness 0.62) and mat_hair (roughness 0.42), preserving native UV texture!
+    head_src_mat = head_obj.data.materials[0] if len(head_obj.data.materials) > 0 else None
+    mat_face = _clone_material_with_pbr(head_src_mat, "mat_face", 0.62, 0.0, (0.86, 0.72, 0.62, 1.0))
+    mat_hair = _clone_material_with_pbr(head_src_mat, "mat_hair", 0.42, 0.05, (0.09, 0.09, 0.11, 1.0))
+    head_obj.data.materials.clear()
+    head_obj.data.materials.append(mat_face)
+    head_obj.data.materials.append(mat_hair)
+
+    nh_mn, nh_mx, nh_sz = _world_bbox_bl(head_obj)
+    h_mid_y = 0.5 * (nh_mn.y + nh_mx.y)
+    h_mid_x = 0.5 * (nh_mn.x + nh_mx.x)
+    face_verts: set[int] = set()
+    for poly in head_obj.data.polygons:
+        c = poly.center
+        n = poly.normal
+        # Lower/mid front of head = face; upper crown & back = hair
+        is_front_face = (
+            c.z <= (nh_mn.z + nh_sz.z * 0.62)
+            and c.y < (h_mid_y + nh_sz.y * 0.04)
+            and n.y < -0.20
+            and abs(c.x - h_mid_x) < nh_sz.x * 0.38
+        )
+        if is_front_face:
+            poly.material_index = 0
+            face_verts.update(poly.vertices)
+        else:
+            poly.material_index = 1
+
+    vg_face = head_obj.vertex_groups.new(name="FaceNormals")
+    if face_verts:
+        vg_face.add(sorted(face_verts), 1.0, "REPLACE")
+
+    # Split Body into mat_skin (arms/neck, roughness 0.58) and mat_cloth (outfit/boots, roughness 0.88)
+    body_src_mat = body_obj.data.materials[0] if len(body_obj.data.materials) > 0 else None
+    mat_skin = _clone_material_with_pbr(body_src_mat, "mat_skin", 0.58, 0.0, (0.84, 0.69, 0.58, 1.0))
+    mat_cloth = _clone_material_with_pbr(body_src_mat, "mat_cloth", 0.88, 0.0, (0.14, 0.14, 0.16, 1.0))
+    body_obj.data.materials.clear()
+    body_obj.data.materials.append(mat_cloth)
+    body_obj.data.materials.append(mat_skin)
+    for poly in body_obj.data.polygons:
+        c = poly.center
+        # Bare muscular arms extend laterally past torso width above waist
+        is_arm_skin = c.z >= (b_mn.z + b_sz.z * 0.45) and abs(c.x - collar_x) >= (b_sz.z * 0.125)
+        poly.material_index = 1 if is_arm_skin else 0
+
     vg_head = head_obj.vertex_groups.new(name="part_head_hair")
     vg_head.add(list(range(len(head_obj.data.vertices))), 1.0, "REPLACE")
     vg_body = body_obj.vertex_groups.new(name="part_body")
@@ -423,7 +533,8 @@ def main(argv: list[str] | None = None) -> int:
 
     kit.clear_scene()
 
-    if args.head and args.body:
+    modular_mode = bool(args.head and args.body)
+    if modular_mode:
         body_meshes = _import_glb_meshes(args.body, "body")
         head_meshes = _import_glb_meshes(args.head, "head")
         if not body_meshes or not head_meshes:
@@ -474,9 +585,13 @@ def main(argv: list[str] | None = None) -> int:
         bpy.ops.object.modifier_apply(modifier=mod.name)
 
     _normalize_object_height(char_obj, args.target_height)
-    slot_idx = _create_split_pbr_materials(char_obj, base_img, face_img)
-    uv_info = _assign_semantic_regions_and_boost_face_uv(char_obj, slot_idx)
-    print(f"[assemble] semantic regions & face UV boost: {uv_info}")
+    if not modular_mode:
+        # Single-mesh upgrade mode: create split materials & repack UVs for 3x+ Head/Face density
+        slot_idx = _create_split_pbr_materials(char_obj, base_img, face_img)
+        uv_info = _assign_semantic_regions_and_boost_face_uv(char_obj, slot_idx)
+        print(f"[assemble] single-mesh semantic regions & face UV boost: {uv_info}")
+    else:
+        print("[assemble] modular mode: preserved native high-texel Head+Hair & Body PBR textures across split materials")
 
     if not args.no_sphere_normals:
         ok_n = _apply_anime_sphere_normal_transfer(char_obj)
