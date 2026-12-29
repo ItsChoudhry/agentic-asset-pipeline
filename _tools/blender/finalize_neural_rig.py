@@ -156,24 +156,23 @@ def _normalize_rig_and_meshes(
 def _attach_standard_sockets(arm_obj: bpy.types.Object) -> None:
     bones_by_name = {b.name: b for b in arm_obj.data.bones}
     socket_targets = [
-        ("hand_r", "hand_r", "attach", "aligned"),
-        ("hand_l", "hand_l", "attach", "aligned"),
+        ("hand_r", "hand_r", "equip", "aligned"),
+        ("hand_l", "hand_l", "equip", "aligned"),
         ("back", "chest" if "chest" in bones_by_name else "spine", "mount", "aligned"),
-        ("head", "head", "attach", "aligned"),
+        ("head", "head", "mount", "aligned"),
     ]
     for sname, bname, stype, mmode in socket_targets:
         if bname not in bones_by_name:
             continue
         b = bones_by_name[bname]
         w_pos = arm_obj.matrix_world @ b.tail_local
-        socket_helpers.create_socket(
+        socket_helpers.add_socket(
             name=sname,
-            location=(float(w_pos.x), float(w_pos.y), float(w_pos.z)),
-            rotation_euler=(0.0, 0.0, 0.0),
             socket_type=stype,
-            mate_mode=mmode,
-            parent_armature=arm_obj,
+            parent_obj=arm_obj,
             parent_bone=bname,
+            world_pos_bl=(float(w_pos.x), float(w_pos.y), float(w_pos.z)),
+            mate_mode=mmode,
         )
 
 
@@ -234,6 +233,21 @@ def main(argv: list[str] | None = None) -> int:
             mod.object = arm_obj
 
     _attach_standard_sockets(arm_obj)
+
+    # Enforce Raylib POT <= 2048px on all embedded images (MIA can concatenate materials into 16k strips)
+    for img in list(bpy.data.images):
+        w, h = int(img.size[0]), int(img.size[1])
+        if w <= 0 or h <= 0:
+            continue
+        def _pot_cap(val: int, cap: int = 2048) -> int:
+            p = 1
+            while p * 2 <= min(val, cap):
+                p *= 2
+            return max(64, p)
+        nw, nh = _pot_cap(w, 2048), _pot_cap(h, 2048)
+        if nw != w or nh != h:
+            img.scale(nw, nh)
+            img.pack()
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
     bpy.ops.export_scene.gltf(

@@ -172,7 +172,7 @@ def _setup_momask() -> tuple[Path, Path]:
     _run(
         [
             uv_bin, "pip", "install", "--python", str(venv_py),
-            "numpy<2", "scipy", "matplotlib", "tqdm", "gdown", "einops", "clip-by-openai",
+            "numpy<2", "scipy", "matplotlib", "tqdm", "gdown", "einops", "ftfy", "regex", "imageio",
             "git+https://github.com/openai/CLIP.git",
         ]
     )
