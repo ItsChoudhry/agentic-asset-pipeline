@@ -121,6 +121,7 @@ def _compose_strip_and_gif(
     gif_frames_dir: Path | None,
     sheet_out: Path | None,
     gif_out: Path | None,
+    mp4_out: Path | None,
     title: str,
     subtitle: str,
     gif_fps: int = 20,
@@ -168,6 +169,17 @@ def _compose_strip_and_gif(
             )
             print(f"pass: saved scene GIF -> {gif_out}")
 
+    if mp4_out is not None and gif_frames_dir is not None:
+        mp4_out.parent.mkdir(parents=True, exist_ok=True)
+        ffmpeg = shutil.which("ffmpeg")
+        if ffmpeg:
+            subprocess.run(
+                [ffmpeg, "-y", "-framerate", str(gif_fps), "-i", str(gif_frames_dir / "frame_%04d.png"),
+                 "-c:v", "libx264", "-crf", "18", "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(mp4_out)],
+                check=True, capture_output=True,
+            )
+            print(f"pass: saved scene MP4 -> {mp4_out}")
+
 
 def _blender_main() -> int:
     parser = argparse.ArgumentParser(description="Render locked-camera BEFORE/AFTER Yami dojo slash scene.")
@@ -177,9 +189,12 @@ def _blender_main() -> int:
     parser.add_argument("--dojo", type=Path, default=Path("assets/dojo-courtyard-map/03_normalize/normalized.glb"))
     parser.add_argument("--label", type=str, default="BEFORE (Base MoMask)")
     parser.add_argument("--subtitle", type=str, default="")
-    parser.add_argument("--sheet-out", type=Path, required=True)
+    parser.add_argument("--sheet-out", type=Path, default=None)
     parser.add_argument("--gif-out", type=Path, default=None)
+    parser.add_argument("--mp4-out", type=Path, default=None)
     parser.add_argument("--fps", type=int, default=20)
+    parser.add_argument("--video-width", type=int, default=480)
+    parser.add_argument("--video-height", type=int, default=270)
     args = parser.parse_args(kit.parse_blender_argv())
 
     kit.clear_scene()
@@ -279,28 +294,29 @@ def _blender_main() -> int:
 
     with tempfile.TemporaryDirectory(prefix="af_res_scene_") as tmp_s:
         tmp = Path(tmp_s)
-        # Render 6-panel keyframe strip (512x288 per tile)
-        scene.render.resolution_x = 512
-        scene.render.resolution_y = 288
-        fracs = [0.0, 0.24, 0.45, 0.58, 0.74, 0.95]
+        # Render 6-panel keyframe strip if requested
         strip_items: list[tuple[Path, str]] = []
-        for idx, frac in enumerate(fracs):
-            f_val = fr0 + frac * (fr1 - fr0)
-            scene.frame_set(int(round(f_val)))
-            bpy.context.view_layer.update()
-            out_p = tmp / f"strip_{idx}.png"
-            scene.render.filepath = str(out_p)
-            bpy.ops.render.render(write_still=True)
-            t_sec = (f_val - fr0) / 30.0
-            strip_items.append((out_p, f"t={t_sec:.2f}s ({int(round(frac * 100))}%)"))
+        if args.sheet_out is not None:
+            scene.render.resolution_x = 512
+            scene.render.resolution_y = 288
+            fracs = [0.0, 0.24, 0.45, 0.58, 0.74, 0.95]
+            for idx, frac in enumerate(fracs):
+                f_val = fr0 + frac * (fr1 - fr0)
+                scene.frame_set(int(round(f_val)))
+                bpy.context.view_layer.update()
+                out_p = tmp / f"strip_{idx}.png"
+                scene.render.filepath = str(out_p)
+                bpy.ops.render.render(write_still=True)
+                t_sec = (f_val - fr0) / 30.0
+                strip_items.append((out_p, f"t={t_sec:.2f}s ({int(round(frac * 100))}%)"))
 
-        # Render GIF frames if requested (480x270 @ 20fps = ~67 frames -> fast ~10s)
+        # Render video frames for GIF and/or MP4
         gif_dir = None
-        if args.gif_out is not None:
+        if args.gif_out is not None or args.mp4_out is not None:
             gif_dir = tmp / "gif"
             gif_dir.mkdir(parents=True, exist_ok=True)
-            scene.render.resolution_x = 480
-            scene.render.resolution_y = 270
+            scene.render.resolution_x = args.video_width
+            scene.render.resolution_y = args.video_height
             dur_sec = max(0.5, (fr1 - fr0) / 30.0)
             n_gif = max(20, int(round(dur_sec * args.fps)))
             for gi in range(n_gif):
@@ -315,8 +331,9 @@ def _blender_main() -> int:
         payload = {
             "strip": [[str(p), l] for p, l in strip_items],
             "gif_dir": str(gif_dir) if gif_dir else None,
-            "sheet_out": str(args.sheet_out),
+            "sheet_out": str(args.sheet_out) if args.sheet_out else None,
             "gif_out": str(args.gif_out) if args.gif_out else None,
+            "mp4_out": str(args.mp4_out) if args.mp4_out else None,
             "title": args.label,
             "subtitle": args.subtitle,
             "gif_fps": args.fps,
@@ -335,6 +352,7 @@ def _compose_cli(cfg_path: str) -> int:
         gif_frames_dir=Path(cfg["gif_dir"]) if cfg["gif_dir"] else None,
         sheet_out=Path(cfg["sheet_out"]) if cfg["sheet_out"] else None,
         gif_out=Path(cfg["gif_out"]) if cfg["gif_out"] else None,
+        mp4_out=Path(cfg["mp4_out"]) if cfg.get("mp4_out") else None,
         title=cfg["title"],
         subtitle=cfg["subtitle"],
         gif_fps=int(cfg["gif_fps"]),
