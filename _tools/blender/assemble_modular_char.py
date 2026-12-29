@@ -168,21 +168,78 @@ def _clone_material_with_pbr(
     return mat
 
 
+def _match_head_skin_to_body(
+    head_img: bpy.types.Image | None,
+    body_img: bpy.types.Image | None,
+) -> dict[str, Any]:
+    """Color-match head skin pixels to body skin median RGB while leaving dark hair & eyes untouched."""
+    if head_img is None or body_img is None:
+        return {"matched": False}
+
+    def _get_rgba(img: bpy.types.Image) -> np.ndarray:
+        n = len(img.pixels)
+        arr = np.empty(n, dtype=np.float32)
+        img.pixels.foreach_get(arr)
+        return arr.reshape((-1, 4))
+
+    h_rgba = _get_rgba(head_img)
+    b_rgba = _get_rgba(body_img)
+
+    def _skin_mask(rgba: np.ndarray) -> np.ndarray:
+        r, g, b, a = rgba[:, 0], rgba[:, 1], rgba[:, 2], rgba[:, 3]
+        lum = 0.2126 * r + 0.7152 * g + 0.0722 * b
+        # Require bright skin luminance >= 0.48 so dark brown leather pants/belts never pollute body skin median
+        return (a > 0.5) & (r > g + 0.03) & (g > b + 0.02) & (lum >= 0.48) & (lum < 0.92)
+
+    h_mask = _skin_mask(h_rgba)
+    b_mask = _skin_mask(b_rgba)
+    if int(np.sum(h_mask)) < 64 or int(np.sum(b_mask)) < 64:
+        return {"matched": False}
+
+    h_med = np.median(h_rgba[h_mask, :3], axis=0)
+    b_med = np.median(b_rgba[b_mask, :3], axis=0)
+    delta_before = float(np.linalg.norm(h_med - b_med))
+    ratio = np.clip(b_med / np.maximum(h_med, 1e-4), 0.70, 1.45)
+
+    # Soft skin-mask weight so transitions into hair/eyes/stubble stay smooth
+    r, g, b, a = h_rgba[:, 0], h_rgba[:, 1], h_rgba[:, 2], h_rgba[:, 3]
+    lum = 0.2126 * r + 0.7152 * g + 0.0722 * b
+    warmth = np.clip((r - g - 0.01) / 0.06, 0.0, 1.0) * np.clip((g - b - 0.01) / 0.05, 0.0, 1.0)
+    luma_w = np.clip((lum - 0.18) / 0.10, 0.0, 1.0) * np.clip((0.94 - lum) / 0.08, 0.0, 1.0)
+    w = (warmth * luma_w * (a > 0.5).astype(np.float32))[:, None]
+
+    # Blend 88% toward body skin tone to unify head & torso cleanly
+    adjusted = np.clip(h_rgba[:, :3] * (1.0 + 0.88 * w * (ratio[None, :] - 1.0)), 0.0, 1.0)
+    h_rgba[:, :3] = adjusted
+    head_img.pixels.foreach_set(h_rgba.reshape(-1))
+    head_img.pack()
+    head_img.update()
+
+    h_med_after = np.median(h_rgba[h_mask, :3], axis=0)
+    delta_after = float(np.linalg.norm(h_med_after - b_med))
+    return {
+        "matched": True,
+        "delta_before": round(delta_before, 4),
+        "delta_after": round(delta_after, 4),
+        "ratio": [round(float(x), 3) for x in ratio],
+    }
+
+
 def _stitch_modular_head_onto_body(
     body_obj: bpy.types.Object,
     head_obj: bpy.types.Object,
-    neck_ratio: float = 0.805,
+    neck_ratio: float = 0.795,
     head_scale_mult: float = 1.08,
 ) -> tuple[bpy.types.Object, float]:
-    """Trim body above neck_ratio*H, preserve native Head+Hair & Body PBR textures, and stitch cleanly."""
+    """Trim body above neck_ratio*H, color-match skin, tuck neck collar, and stitch cleanly."""
     b_mn, b_mx, b_sz = _world_bbox_bl(body_obj)
     neck_z = b_mn.z + b_sz.z * neck_ratio
-    old_head_h = max(b_mx.z - neck_z, b_sz.z * 0.165)
+    old_head_h = max(b_mx.z - neck_z, b_sz.z * 0.17)
 
     # Measure neck collar center from vertices right below neck_z
     collar_pts = [
         v.co for v in body_obj.data.vertices
-        if (neck_z - b_sz.z * 0.03) <= v.co.z <= (neck_z + b_sz.z * 0.01)
+        if (neck_z - b_sz.z * 0.035) <= v.co.z <= (neck_z + b_sz.z * 0.005)
     ]
     if collar_pts:
         collar_x = float(np.mean([p.x for p in collar_pts]))
@@ -190,10 +247,10 @@ def _stitch_modular_head_onto_body(
     else:
         collar_x, collar_y = 0.0, 0.0
 
-    # Remove body's low-detail head polygons above neck_z
+    # Remove body's low-detail head polygons above neck_z cleanly
     bm = bmesh.new()
     bm.from_mesh(body_obj.data)
-    del_faces = [f for f in bm.faces if f.calc_center_median().z > neck_z + b_sz.z * 0.012]
+    del_faces = [f for f in bm.faces if f.calc_center_median().z > neck_z + b_sz.z * 0.006]
     if del_faces:
         bmesh.ops.delete(bm, geom=del_faces, context="FACES")
     loose = [v for v in bm.verts if not v.link_faces]
@@ -203,18 +260,29 @@ def _stitch_modular_head_onto_body(
     bm.free()
     body_obj.data.update()
 
-    # Scale & align dedicated Head+Hair onto the neck collar (with slight overlap for seamless join)
+    # Scale & seat dedicated Head+Hair cleanly into the torso neck collar (taper bottom 14% slightly inward)
     h_mn, h_mx, h_sz = _world_bbox_bl(head_obj)
     target_head_h = old_head_h * head_scale_mult
     s = target_head_h / max(h_sz.z, 1e-4)
     h_cx = 0.5 * (h_mn.x + h_mx.x)
     h_cy = 0.5 * (h_mn.y + h_mx.y)
-    overlap_z = b_sz.z * 0.018
+    overlap_z = b_sz.z * 0.028
+    taper_band = max(h_sz.z * 0.14, 1e-4)
     for v in head_obj.data.vertices:
-        v.co.x = (v.co.x - h_cx) * s + collar_x
-        v.co.y = (v.co.y - h_cy) * s + collar_y
+        dz_bot = v.co.z - h_mn.z
+        taper = 1.0
+        if dz_bot < taper_band:
+            taper = 0.90 + 0.10 * (dz_bot / taper_band)
+        v.co.x = (v.co.x - h_cx) * s * taper + collar_x
+        v.co.y = (v.co.y - h_cy) * s * taper + collar_y
         v.co.z = (v.co.z - h_mn.z) * s + (neck_z - overlap_z)
     head_obj.data.update()
+
+    # Color-match Head+Hair skin pixels to Body skin median RGB before cloning PBR materials
+    head_img = _extract_first_image(head_obj)
+    body_img = _extract_first_image(body_obj)
+    skin_match = _match_head_skin_to_body(head_img, body_img)
+    print(f"[assemble] head-to-body skin match: {skin_match}")
 
     # Split Head+Hair into mat_face (roughness 0.62) and mat_hair (roughness 0.42), preserving native UV texture!
     head_src_mat = head_obj.data.materials[0] if len(head_obj.data.materials) > 0 else None

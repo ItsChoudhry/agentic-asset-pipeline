@@ -1210,9 +1210,11 @@ def main(argv: list[str] | None = None) -> int:
         edges_np = np.asarray(all_edges, dtype=np.int32) if all_edges else np.zeros((0, 2), dtype=np.int32)
         uvs_np = np.asarray(all_uvs, dtype=np.float64) if (has_all_uvs and len(all_uvs) == len(all_verts_yup)) else None
 
-        # Collect material roughness values and sampled base-color albedo pixels
+        # Collect material roughness values and sampled base-color albedo pixels (including per-part skin cohesion)
         mat_roughnesses: list[float] = []
         albedo_samples: list[np.ndarray] = []
+        face_skin_samples: list[np.ndarray] = []
+        body_skin_samples: list[np.ndarray] = []
         seen_mat_names: set[str] = set()
         for m_obj in meshes:
             if m_obj.data is None:
@@ -1229,7 +1231,6 @@ def main(argv: list[str] | None = None) -> int:
                             mat_roughnesses.append(float(r_in.default_value))
                         bc_in = bsdf.inputs.get("Base Color")
                         if bc_in is not None and bc_in.is_linked:
-                            # Walk upstream to first TEX_IMAGE
                             visited_n: set[str] = set()
                             stack_n = [bc_in.links[0].from_node]
                             while stack_n:
@@ -1249,13 +1250,21 @@ def main(argv: list[str] | None = None) -> int:
                                         sub = rgba[::step]
                                         opaque = sub[sub[:, 3] > 0.5]
                                         if opaque.shape[0] > 0:
-                                            albedo_samples.append(opaque[:, :3])
+                                            rgb_part = opaque[:, :3]
+                                            albedo_samples.append(rgb_part)
+                                            mlow = mat.name.lower()
+                                            if "face" in mlow or "head" in mlow:
+                                                face_skin_samples.append(rgb_part)
+                                            elif "skin" in mlow or "body" in mlow:
+                                                body_skin_samples.append(rgb_part)
                                     break
                                 for inp in cur_n.inputs:
                                     if inp.is_linked:
                                         stack_n.append(inp.links[0].from_node)
 
         albedo_np = np.concatenate(albedo_samples, axis=0) if albedo_samples else None
+        face_rgb_np = np.concatenate(face_skin_samples, axis=0) if face_skin_samples else None
+        body_rgb_np = np.concatenate(body_skin_samples, axis=0) if body_skin_samples else None
         mt_res = rlvr_rewards.evaluate_mesh_and_texture_rewards(
             verts_np,
             tris_np,
@@ -1264,6 +1273,8 @@ def main(argv: list[str] | None = None) -> int:
             rig_archetype=rig_archetype,
             material_roughnesses=mat_roughnesses,
             albedo_rgb_samples=albedo_np,
+            face_skin_rgb=face_rgb_np,
+            body_skin_rgb=body_rgb_np,
             thresholds=rlvr_cfg,
         )
         rlvr_detail["mesh_texture"] = mt_res["rewards"]

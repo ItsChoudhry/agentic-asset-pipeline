@@ -236,7 +236,7 @@ def _run_mia_job(repo_dir: Path, venv_py: Path, job: dict[str, Any]) -> Path:
         if bundled_mixamo.is_file():
             shutil.copy2(bundled_mixamo, bones_fbx)
             _log(f"Populated {bones_fbx} from bundled Mixamo skeleton {bundled_mixamo.name}")
-    if bones_fbx.is_file() and not bones_vroid_fbx.is_file():
+    if bones_fbx.is_file() and (not bones_vroid_fbx.is_file() or True):
         synth = (
             "import bpy\n"
             "bpy.ops.wm.read_factory_settings(use_empty=True)\n"
@@ -245,6 +245,9 @@ def _run_mia_job(repo_dir: Path, venv_py: Path, job: dict[str, Any]) -> Path:
             "bpy.context.view_layer.objects.active = arm\n"
             "bpy.ops.object.mode_set(mode='EDIT')\n"
             "eb = arm.data.edit_bones\n"
+            "for b in list(eb):\n"
+            "    if b.name.endswith('_End') or b.name.endswith('_end'):\n"
+            "        eb.remove(b)\n"
             "head = eb.get('mixamorig:Head') or eb[0]\n"
             "hips = eb.get('mixamorig:Hips') or eb[0]\n"
             "for en, dx in (('mixamorig:LRabbitEar2', 0.05), ('mixamorig:RRabbitEar2', -0.05)):\n"
@@ -269,8 +272,12 @@ def _run_mia_job(repo_dir: Path, venv_py: Path, job: dict[str, Any]) -> Path:
         "os.chdir(str(repo))\n"
         f"in_mesh = Path({str(in_mesh)!r})\n"
         f"out_path = Path({str(out_path)!r})\n"
+        "import gradio as gr\n"
+        "gr.Info = gr.Warning = gr.Success = lambda *a, **kw: print('[mia-gr]', *a, flush=True)\n"
         "import app\n"
+        "app.gr.Info = app.gr.Warning = app.gr.Success = gr.Info\n"
         "app.init_models()\n"
+        "app.init_blocks()\n"
         "db = app.DB()\n"
         "for _ in app._pipeline(\n"
         "    str(in_mesh),\n"

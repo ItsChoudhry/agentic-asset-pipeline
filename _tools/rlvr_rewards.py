@@ -735,13 +735,17 @@ def evaluate_mesh_and_texture_rewards(
     rig_archetype: str | None = None,
     material_roughnesses: Sequence[float] | None = None,
     albedo_rgb_samples: np.ndarray | None = None,
+    face_skin_rgb: np.ndarray | None = None,
+    body_skin_rgb: np.ndarray | None = None,
     thresholds: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Compute coarse geometry separation & fine UV/texture rewards."""
+    """Compute coarse geometry separation/seam & fine UV/texture/skin-cohesion rewards."""
     cfg = thresholds or {}
     min_face_texel_ratio = float(cfg.get("min_face_texel_ratio", 1.5))
     min_thigh_gap_ratio = float(cfg.get("min_thigh_gap_ratio", 0.015))
     max_shadow_clip_ratio = float(cfg.get("max_albedo_shadow_clip_ratio", 0.35))
+    max_boundary_edge_ratio = float(cfg.get("max_open_boundary_edge_ratio", 0.015))
+    max_skin_delta_rgb = float(cfg.get("max_skin_tone_delta_rgb", 0.14))
 
     verts = np.asarray(verts_yup, dtype=np.float64)
     tri_arr = np.asarray(tris, dtype=np.int32)
@@ -749,12 +753,14 @@ def evaluate_mesh_and_texture_rewards(
 
     is_humanoid_char = (
         str(category).lower() == "character"
-        and str(rig_archetype or "humanoid").lower() in ("", "humanoid", "humanoid_biped", "biped")
+        and str(rig_archetype or "humanoid").lower() in ("", "none", "humanoid", "humanoid_biped", "biped")
     )
 
     r_sep = 1.0
+    r_seam = 1.0
     r_face_uv = 1.0
     r_delight = 1.0
+    r_skin_cohesion = 1.0
 
     if verts.ndim == 2 and verts.shape[0] > 0:
         mn = verts.min(axis=0)
@@ -814,6 +820,36 @@ def evaluate_mesh_and_texture_rewards(
                         },
                         limit={"min_thigh_gap_ratio": min_thigh_gap_ratio, "max_center_density": 0.10},
                         paper="TRELLIS.2 (arXiv:2512.14692)",
+                    )
+                )
+
+        # --- A2. Open-Boundary Seam Check (catches un-stitched modular neck/collar cuts & holes) ---
+        if is_humanoid_char and tri_arr.ndim == 2 and tri_arr.shape[0] > 0:
+            # Count edge incidence on welded vertex coordinates (1mm tolerance) so UV splits don't false-positive
+            q_verts = np.round(verts * 1000.0).astype(np.int64)
+            _, inv_v = np.unique(q_verts, axis=0, return_inverse=True)
+            t_w = inv_v[tri_arr]
+            e01 = np.sort(t_w[:, [0, 1]], axis=1)
+            e12 = np.sort(t_w[:, [1, 2]], axis=1)
+            e20 = np.sort(t_w[:, [2, 0]], axis=1)
+            all_e = np.vstack([e01, e12, e20])
+            # Ignore degenerate zero-length welded edges
+            all_e = all_e[all_e[:, 0] != all_e[:, 1]]
+            if all_e.shape[0] > 0:
+                _, counts = np.unique(all_e, axis=0, return_counts=True)
+                open_edges = int(np.sum(counts == 1))
+                total_unique_e = int(counts.size)
+                open_ratio = open_edges / float(max(1, total_unique_e))
+                r_seam = _clamp01(1.0 - open_ratio / max(max_boundary_edge_ratio * 2.5, 1e-4))
+                checks.append(
+                    _make_check(
+                        "MESH_OPEN_BOUNDARY_SEAMS",
+                        open_ratio <= max_boundary_edge_ratio,
+                        r_seam,
+                        f"Open boundary edge ratio={open_ratio:.4f} ({open_edges}/{total_unique_e} edges) <= {max_boundary_edge_ratio:.3f}",
+                        actual={"open_edges": open_edges, "total_edges": total_unique_e, "open_ratio": round(open_ratio, 5)},
+                        limit=max_boundary_edge_ratio,
+                        paper="AR3D-R1 / Mesh Integrity QA",
                     )
                 )
 
@@ -899,15 +935,54 @@ def evaluate_mesh_and_texture_rewards(
             )
         )
 
-    coarse_geom_reward = _clamp01(r_sep)
-    fine_tex_reward = _clamp01(0.50 * r_face_uv + 0.30 * r_delight + 0.20 * r_rough)
+    # --- D. Cross-Part Skin-Tone Cohesion (catches Head vs Body skin color mismatch) ---
+    if face_skin_rgb is not None and body_skin_rgb is not None:
+        f_rgb = np.asarray(face_skin_rgb, dtype=np.float64).reshape(-1, 3)
+        b_rgb = np.asarray(body_skin_rgb, dtype=np.float64).reshape(-1, 3)
+        if f_rgb.shape[0] >= 16 and b_rgb.shape[0] >= 16:
+            if float(f_rgb.max()) > 1.5:
+                f_rgb = f_rgb / 255.0
+            if float(b_rgb.max()) > 1.5:
+                b_rgb = b_rgb / 255.0
+            # Filter strictly to bright skin-tone pixels (exclude dark brown leather/wood clothes: lum >= 0.48)
+            def _skin_pixels(arr_rgb: np.ndarray) -> np.ndarray:
+                lum = 0.2126 * arr_rgb[:, 0] + 0.7152 * arr_rgb[:, 1] + 0.0722 * arr_rgb[:, 2]
+                mask = (arr_rgb[:, 0] > arr_rgb[:, 1] + 0.03) & (arr_rgb[:, 1] > arr_rgb[:, 2] + 0.02) & (lum >= 0.48) & (lum < 0.92)
+                return arr_rgb[mask]
+            fs = _skin_pixels(f_rgb)
+            bs = _skin_pixels(b_rgb)
+            if fs.shape[0] >= 8 and bs.shape[0] >= 8:
+                f_med = np.median(fs, axis=0)
+                b_med = np.median(bs, axis=0)
+                delta = float(np.linalg.norm(f_med - b_med))
+                r_skin_cohesion = _clamp01(1.0 - max(0.0, delta - 0.03) / max(max_skin_delta_rgb * 2.0, 1e-4))
+                checks.append(
+                    _make_check(
+                        "TEX_SKIN_TONE_COHESION",
+                        delta <= max_skin_delta_rgb,
+                        r_skin_cohesion,
+                        f"Head-vs-body skin-tone delta RGB={delta:.4f} <= {max_skin_delta_rgb:.3f}",
+                        actual={
+                            "delta_rgb": round(delta, 4),
+                            "face_median_rgb": [round(float(x), 3) for x in f_med],
+                            "body_median_rgb": [round(float(x), 3) for x in b_med],
+                        },
+                        limit=max_skin_delta_rgb,
+                        paper="Modular Character Lookdev QA",
+                    )
+                )
+
+    coarse_geom_reward = _clamp01(0.60 * r_sep + 0.40 * r_seam)
+    fine_tex_reward = _clamp01(0.40 * r_face_uv + 0.20 * r_delight + 0.15 * r_rough + 0.25 * r_skin_cohesion)
     return {
         "checks": checks,
         "rewards": {
             "R_limb_separation": round(r_sep, 4),
+            "R_open_boundary_seams": round(r_seam, 4),
             "R_face_texel_ratio": round(r_face_uv, 4),
             "R_albedo_delight": round(r_delight, 4),
             "R_roughness_spread": round(r_rough, 4),
+            "R_skin_tone_cohesion": round(r_skin_cohesion, 4),
             "coarse_geometry_reward": round(coarse_geom_reward, 4),
             "fine_texture_reward": round(fine_tex_reward, 4),
         },
