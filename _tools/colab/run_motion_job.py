@@ -345,13 +345,24 @@ def _run_momask_job(repo_dir: Path, venv_py: Path, job: dict[str, Any]) -> Path:
                 txt.replace("import numpy.core.umath_tests as ut", "ut = None"),
                 encoding="utf-8",
             )
-    # Ensure MoMask pretrained checkpoints exist
-    if not (repo_dir / "checkpoints" / "t2m").is_dir():
-        dl_sh = repo_dir / "prepare" / "download_model.sh"
-        if dl_sh.is_file():
-            dl_env = os.environ.copy()
-            dl_env["PATH"] = f"{venv_py.parent}:{dl_env.get('PATH', '')}"
-            _run(["bash", str(dl_sh)], cwd=repo_dir, env=dl_env)
+    # Ensure MoMask HumanML3D (t2m) pretrained checkpoints exist
+    if not (repo_dir / "checkpoints" / "t2m" / "t2m_nlayer8_nhead6_ld384_ff1024_cdp0.1_rvq6ns" / "opt.txt").is_file():
+        t2m_dir = repo_dir / "checkpoints" / "t2m"
+        t2m_dir.mkdir(parents=True, exist_ok=True)
+        dl_env = os.environ.copy()
+        dl_env["PATH"] = f"{venv_py.parent}:{dl_env.get('PATH', '')}"
+        zip_path = t2m_dir / "humanml3d_models.zip"
+        _run(
+            [
+                str(venv_py), "-m", "gdown", "--fuzzy",
+                "https://drive.google.com/file/d/1vXS7SHJBgWPt59wupQ5UUzhFObrnGkQ0/view?usp=sharing",
+                "-O", str(zip_path),
+            ],
+            cwd=t2m_dir,
+            env=dl_env,
+        )
+        _run(["unzip", "-o", str(zip_path)], cwd=t2m_dir, env=dl_env)
+        zip_path.unlink(missing_ok=True)
 
     env = os.environ.copy()
     env["MPLBACKEND"] = "Agg"
