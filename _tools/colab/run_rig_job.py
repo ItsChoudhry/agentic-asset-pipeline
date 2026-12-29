@@ -128,19 +128,20 @@ def _setup_mia() -> tuple[Path, Path]:
         _run([uv_bin, "pip", "install", "--python", str(venv_py), "-r", str(req)], cwd=repo_dir)
     _run([uv_bin, "pip", "install", "--python", str(venv_py), "huggingface_hub", "trimesh", "pygltflib"])
 
-    # Pre-download weights & Mixamo bones*.fbx template via huggingface_hub
+    # Pre-download weights & ensure data/Mixamo/bones.fbx template exists (using bundled Mixamo FBX if HF dataset is gated)
     if not (repo_dir / "output").is_dir() or not any((repo_dir / "output").glob("best*")):
         dl_code = (
             "from huggingface_hub import snapshot_download; "
             f"snapshot_download('jasongzy/Make-It-Animatable', local_dir={str(repo_dir)!r})"
         )
         _run([str(venv_py), "-c", dl_code], cwd=repo_dir)
-    if not (repo_dir / "data" / "Mixamo" / "bones.fbx").is_file():
-        dl_bones = (
-            "from huggingface_hub import snapshot_download; "
-            f"snapshot_download('jasongzy/Mixamo', repo_type='dataset', allow_patterns=['bones*.fbx'], local_dir={str(repo_dir / 'data' / 'Mixamo')!r})"
-        )
-        _run([str(venv_py), "-c", dl_bones], cwd=repo_dir)
+    bones_fbx = repo_dir / "data" / "Mixamo" / "bones.fbx"
+    if not bones_fbx.is_file():
+        bones_fbx.parent.mkdir(parents=True, exist_ok=True)
+        bundled_mixamo = repo_dir / "data" / "Standard Run.fbx"
+        if bundled_mixamo.is_file():
+            shutil.copy2(bundled_mixamo, bones_fbx)
+            _log(f"Populated {bones_fbx} from bundled Mixamo skeleton {bundled_mixamo.name}")
     marker.write_text("ok\n", encoding="utf-8")
     return repo_dir, venv_py
 
@@ -226,13 +227,14 @@ def _run_mia_job(repo_dir: Path, venv_py: Path, job: dict[str, Any]) -> Path:
     env = os.environ.copy()
     env["MPLBACKEND"] = "Agg"
 
-    # Ensure Mixamo bones*.fbx template & checkpoints are present
-    if not (repo_dir / "data" / "Mixamo" / "bones.fbx").is_file():
-        dl_bones = (
-            "from huggingface_hub import snapshot_download; "
-            f"snapshot_download('jasongzy/Mixamo', repo_type='dataset', allow_patterns=['bones*.fbx'], local_dir={str(repo_dir / 'data' / 'Mixamo')!r})"
-        )
-        _run([str(venv_py), "-c", dl_bones], cwd=repo_dir)
+    # Ensure Mixamo bones.fbx template is present using bundled public Mixamo armature if HF dataset is gated
+    bones_fbx = repo_dir / "data" / "Mixamo" / "bones.fbx"
+    if not bones_fbx.is_file():
+        bones_fbx.parent.mkdir(parents=True, exist_ok=True)
+        bundled_mixamo = repo_dir / "data" / "Standard Run.fbx"
+        if bundled_mixamo.is_file():
+            shutil.copy2(bundled_mixamo, bones_fbx)
+            _log(f"Populated {bones_fbx} from bundled Mixamo skeleton {bundled_mixamo.name}")
 
     driver = (
         "import sys, os, shutil\n"
