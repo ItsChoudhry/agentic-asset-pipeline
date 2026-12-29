@@ -20,3 +20,9 @@ Author expressive clips in `+Y` up, `+Z` forward, `+X` character-left, meters, a
 - `joints.<bone_name>`: `{rot_x, rot_y, rot_z, pos, space: "character"|"bone_local"}` for props/structures (`lid`, `latch`, `rotor`, `tail_01`). Sampled in Euler degrees before quaternion conversion so 360° loops close cleanly.
 - `secondary_dynamics.<prefix>`: `{f, zeta, r, gravity, wind, drag, max_angle_deg, min_back_z}` runs a 3-cycle warm-start spring-damper with periodic seam blending when `loop: true`.
 - `events[]`: `{name, t, socket?, payload?}` emitted into `clip_meta.json` and `manifest.json`.
+
+## Combat & Swordplay Best Practices
+
+- **Athletic stances, never frog squats**: Keep casual/ready stances tall (`height_ratio ≈ 0.96–0.99`) and drive lunges off a **long, straight diagonal rear leg** (front knee flexed, rear knee ~165–175°), anchored from real gameplay/anime reference frames (`--ref`).
+- **Wide sword arcs via FK + *tenouchi* wrist**: Prefer `arm_r` `"mode": "fk"` (`elbow_bend: 14°–28°`) over cross-body IK for wide slashes so elbows never collapse into the ribs or trigger 150° IK pole flips; extend the katana/blade smoothly along the forearm with `joints.hand_r` `bone_local` `rot_x ≈ +72°..+88°`.
+- **Cape dynamics on lunges**: Avoid setting a rigid armature-space `min_back_z` plane on `secondary_dynamics` during deep forward lunges (it pins trailing capes horizontally like a plank); rely on `gravity: 9.81` + damped `wind`/`drag` so cloth billows on strike and settles downward naturally.

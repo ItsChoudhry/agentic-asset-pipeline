@@ -1,4 +1,4 @@
-"""ICM structural integrity, context budget, template parity, and no-Colab v1 boundary tests."""
+"""ICM structural integrity, context budget, template parity, and Colab lane safety tests."""
 from __future__ import annotations
 
 import subprocess
@@ -51,31 +51,12 @@ def test_templates_present() -> None:
         assert (base / "05_export").is_dir()
 
 
-def test_zero_colab_references_in_v1() -> None:
-    scan_targets = [
-        ROOT / "AGENTS.md",
-        ROOT / "CONTEXT.md",
-        ROOT / "_shared",
-        ROOT / "studio",
-        ROOT / "pipelines",
-        ROOT / "_templates",
-        ROOT / "_tools",
-        ROOT / "evals" / "CONTEXT.md",
-        ROOT / "evals" / "fixtures",
-        ROOT / "evals" / "benchmarks",
-    ]
-    hits: list[str] = []
-    for target in scan_targets:
-        if not target.exists():
-            continue
-        files = [target] if target.is_file() else [p for p in target.rglob("*") if p.is_file()]
-        for f in files:
-            if "__pycache__" in f.parts or "generated" in f.parts:
-                continue
-            if f.suffix.lower() not in {".md", ".py", ".sh", ".toml", ".json", ".jsonl"}:
-                continue
-            text = f.read_text(encoding="utf-8", errors="ignore").lower()
-            if "colab" in text:
-                hits.append(f.relative_to(ROOT).as_posix())
-    assert not hits, f"Unexpected Colab references in v1 files: {hits}"
+def test_colab_gen3d_lane_wired_and_secrets_gitignored() -> None:
+    assert (ROOT / "_tools" / "gen3d_client.py").is_file()
+    assert (ROOT / "_tools" / "colab" / "run_hunyuan3d_job.py").is_file()
+    assert (ROOT / "_tools" / "colab" / "hunyuan3d_worker.ipynb").is_file()
+    assert (ROOT / "_tools" / "blender" / "autorig_3d.py").is_file()
+    assert (ROOT / "pipelines" / "3d-model" / "stages" / "02_generate" / "references" / "lane-colab-gen3d.md").is_file()
+    gitignore = (ROOT / ".gitignore").read_text(encoding="utf-8")
+    assert ".env.colab" in gitignore
     assert sys.version_info >= (3, 12)

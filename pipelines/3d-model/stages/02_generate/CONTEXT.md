@@ -7,6 +7,7 @@ One job: generate `assets/{id}/02_generate/raw.glb` locally from the approved br
 - Working (this run): `../../../../assets/{id}/01_brief/prompt.md`
 - Working (this run): `../../../../assets/{id}/01_brief/check.md`
 - Reference (every run): `references/lane-bpy.md`
+- Reference (every run): `references/lane-colab-gen3d.md`
 - Reference (every run): `../../../../_shared/specs/3d-raylib-rules.md`
 - Reference (every run): `../../../../_shared/specs/3d-rig-socket-rules.md`
 
@@ -14,7 +15,9 @@ Do NOT load: `03_normalize/`, `04_eval/`, `_shared/evals/`, or files outside thi
 
 ## Process
 1. Confirm `assets/<id>/01_brief/check.md` starts with `pass`; if not, stop.
-2. Build or import the asset locally in Blender 5.3 following `references/lane-bpy.md` (using `_tools/blender/kit.py`, `rig_templates.py`, `topo_primitives.py`, `skin_helpers.py`, `socket_helpers.py`, and Blender 5.3 `Principled BSDF` sockets).
+2. Choose the generation lane:
+   - **`colab-gen3d` (DEFAULT for `ps4-highres` & hero/organic assets)** (`references/lane-colab-gen3d.md`): offload 3D sculpting + 2K PBR texture painting to your Google AI Ultra Colab GPU (`Hunyuan3D-2.1` via `_tools/gen3d_client.py`) and run `_tools/blender/autorig_3d.py` locally for UV-preserving decimation, landmark-fitted humanoid rigging, and sockets.
+   - **`local-bpy`** (`references/lane-bpy.md`): only for low-poly assets or exact-dimension geometric/mechanical pieces (e.g., flat ground tiles, simple modular walls) where procedural math is cleaner than neural sculpting.
 3. Apply all constructive non-Armature mesh modifiers (`Mirror`, `Bevel`, `Solidify`, etc.) before rigging/export, then export raw geometry to `assets/<id>/02_generate/raw.glb` via `kit.export_glb(..., rigged=...)`.
 4. Run `_tools/run_blender.sh --python _tools/blender/inspect_raw.py -- --input assets/<id>/02_generate/raw.glb --out-check assets/<id>/02_generate/check.md`.
 

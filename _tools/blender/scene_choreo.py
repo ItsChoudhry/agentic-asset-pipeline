@@ -637,6 +637,412 @@ def _apply_foliage_wind_sway(
                         node.inputs["Factor"].default_value = 0.0
 
 
+def _setup_dojo_sunset_atmosphere() -> None:
+    """Create dramatic golden-crimson Japanese dojo sunset sky, 3-point key/fill/rim lights, and dark earth horizon skirt."""
+    scene = bpy.context.scene
+
+    world = bpy.data.worlds.new("DojoSunsetWorld")
+    scene.world = world
+    nt = world.node_tree
+    if nt is None:
+        world.use_nodes = True
+        nt = world.node_tree
+    nt.nodes.clear()
+
+    n_tex = nt.nodes.new("ShaderNodeTexCoord")
+    n_sep = nt.nodes.new("ShaderNodeSeparateXYZ")
+    n_map = nt.nodes.new("ShaderNodeMapRange")
+    n_map.clamp = True
+    n_map.inputs["From Min"].default_value = -0.02
+    n_map.inputs["From Max"].default_value = 0.34
+    n_map.inputs["To Min"].default_value = 0.0
+    n_map.inputs["To Max"].default_value = 1.0
+
+    n_ramp = nt.nodes.new("ShaderNodeValToRGB")
+    cr = n_ramp.color_ramp
+    cr.interpolation = "EASE"
+    cr.elements[0].position = 0.0
+    cr.elements[0].color = (0.14, 0.11, 0.10, 1.0)  # deep warm dusk earth below horizon
+    cr.elements[1].position = 1.0
+    cr.elements[1].color = (0.07, 0.11, 0.24, 1.0)  # rich twilight indigo zenith
+    e_hor = cr.elements.new(0.10)
+    e_hor.color = (0.98, 0.44, 0.18, 1.0)  # blazing amber-crimson sunset glow
+    e_mid = cr.elements.new(0.32)
+    e_mid.color = (0.62, 0.28, 0.30, 1.0)  # warm dusk violet-rose transition
+    e_hi = cr.elements.new(0.62)
+    e_hi.color = (0.18, 0.20, 0.36, 1.0)  # cool slate twilight sky
+
+    n_bg = nt.nodes.new("ShaderNodeBackground")
+    n_bg.inputs["Strength"].default_value = 0.92
+    n_out = nt.nodes.new("ShaderNodeOutputWorld")
+
+    nt.links.new(n_tex.outputs["Generated"], n_sep.inputs["Vector"])
+    nt.links.new(n_sep.outputs["Z"], n_map.inputs["Value"])
+    nt.links.new(n_map.outputs["Result"], n_ramp.inputs["Fac"])
+    nt.links.new(n_ramp.outputs["Color"], n_bg.inputs["Color"])
+    nt.links.new(n_bg.outputs["Background"], n_out.inputs["Surface"])
+
+    env_col = bpy.data.collections.new("scene_atmosphere")
+    scene.collection.children.link(env_col)
+
+    # Low warm golden-amber sunset key sun (~22 deg elevation)
+    sun_data = bpy.data.lights.new("DojoSunsetKey", type="SUN")
+    sun_data.energy = 3.8
+    sun_data.color = (1.0, 0.78, 0.54)
+    sun_data.angle = math.radians(2.8)
+    sun_data.use_shadow = True
+    sun_obj = bpy.data.objects.new("DojoSunsetKey", sun_data)
+    env_col.objects.link(sun_obj)
+    sun_obj.location = (8.0, -7.5, 4.8)
+    sun_obj.rotation_mode = "QUATERNION"
+    sun_dir = Vector((-0.66, 0.62, -0.42)).normalized()
+    sun_obj.rotation_quaternion = sun_dir.to_track_quat("-Z", "Y")
+
+    # Cool indigo twilight sky fill (shadowless)
+    fill_data = bpy.data.lights.new("DojoTwilightFill", type="SUN")
+    fill_data.energy = 1.05
+    fill_data.color = (0.56, 0.68, 0.98)
+    fill_data.angle = math.radians(30.0)
+    fill_data.use_shadow = False
+    fill_obj = bpy.data.objects.new("DojoTwilightFill", fill_data)
+    env_col.objects.link(fill_obj)
+    fill_obj.location = (-7.0, 5.0, 8.0)
+    fill_obj.rotation_mode = "QUATERNION"
+    fill_dir = Vector((0.55, -0.40, -0.73)).normalized()
+    fill_obj.rotation_quaternion = fill_dir.to_track_quat("-Z", "Y")
+
+    # Dramatic golden-orange rim backlight for crisp anime silhouette separation
+    rim_data = bpy.data.lights.new("DojoSunsetRim", type="SUN")
+    rim_data.energy = 1.85
+    rim_data.color = (1.0, 0.62, 0.36)
+    rim_data.angle = math.radians(6.0)
+    rim_data.use_shadow = False
+    rim_obj = bpy.data.objects.new("DojoSunsetRim", rim_data)
+    env_col.objects.link(rim_obj)
+    rim_obj.location = (-4.0, 8.0, 4.2)
+    rim_obj.rotation_mode = "QUATERNION"
+    rim_dir = Vector((0.36, -0.84, -0.40)).normalized()
+    rim_obj.rotation_quaternion = rim_dir.to_track_quat("-Z", "Y")
+
+    # Warm courtyard stone-lantern point bounce accent
+    lantern_data = bpy.data.lights.new("DojoLanternGlow", type="POINT")
+    lantern_data.energy = 140.0
+    lantern_data.color = (1.0, 0.68, 0.30)
+    lantern_data.shadow_soft_size = 0.25
+    lantern_obj = bpy.data.objects.new("DojoLanternGlow", lantern_data)
+    env_col.objects.link(lantern_obj)
+    lantern_obj.location = kit.yup_to_blender_pos([1.85, 1.55, -1.75])
+
+    # Dark courtyard earth-slate distant horizon skirt
+    cast_meshes = [o for o in kit.get_mesh_objects(scene) if not bool(o.get("af_env_backdrop"))]
+    if cast_meshes:
+        mn_b, mx_b, _ = kit.get_world_bounds_blender(cast_meshes)
+        skirt_cx = float((mn_b.x + mx_b.x) * 0.5)
+        skirt_cy = float((mn_b.y + mx_b.y) * 0.5)
+        skirt_z = float(mn_b.z) - 0.008
+    else:
+        skirt_cx, skirt_cy, skirt_z = 0.0, 0.0, -0.36
+
+    skirt_mesh = bpy.data.meshes.new("SceneHorizonSkirtMesh")
+    bm_sk = bmesh.new()
+    bmesh.ops.create_circle(
+        bm_sk,
+        cap_ends=True,
+        cap_tris=False,
+        segments=48,
+        radius=90.0,
+        matrix=Matrix.Translation((skirt_cx, skirt_cy, skirt_z)),
+    )
+    bm_sk.to_mesh(skirt_mesh)
+    bm_sk.free()
+
+    skirt_mat = bpy.data.materials.new("DojoHorizonEarthMat")
+    skirt_mat.diffuse_color = (0.14, 0.12, 0.11, 1.0)
+    s_nt = skirt_mat.node_tree
+    if s_nt is None:
+        skirt_mat.use_nodes = True
+        s_nt = skirt_mat.node_tree
+    s_nt.nodes.clear()
+
+    sn_tc = s_nt.nodes.new("ShaderNodeTexCoord")
+    sn_len = s_nt.nodes.new("ShaderNodeVectorMath")
+    sn_len.operation = "LENGTH"
+    sn_mr = s_nt.nodes.new("ShaderNodeMapRange")
+    sn_mr.clamp = True
+    sn_mr.inputs["From Min"].default_value = 4.5
+    sn_mr.inputs["From Max"].default_value = 60.0
+    sn_mr.inputs["To Min"].default_value = 0.0
+    sn_mr.inputs["To Max"].default_value = 1.0
+
+    sn_ramp = s_nt.nodes.new("ShaderNodeValToRGB")
+    scr = sn_ramp.color_ramp
+    scr.interpolation = "EASE"
+    scr.elements[0].position = 0.0
+    scr.elements[0].color = (0.12, 0.11, 0.10, 1.0)
+    scr.elements[1].position = 1.0
+    scr.elements[1].color = (0.28, 0.19, 0.16, 1.0)
+
+    sn_bsdf = s_nt.nodes.new("ShaderNodeBsdfPrincipled")
+    sn_bsdf.inputs["Roughness"].default_value = 0.94
+    if "Specular IOR Level" in sn_bsdf.inputs:
+        sn_bsdf.inputs["Specular IOR Level"].default_value = 0.08
+    sn_out = s_nt.nodes.new("ShaderNodeOutputMaterial")
+
+    s_nt.links.new(sn_tc.outputs["Object"], sn_len.inputs[0])
+    s_nt.links.new(sn_len.outputs["Value"], sn_mr.inputs["Value"])
+    s_nt.links.new(sn_mr.outputs["Result"], sn_ramp.inputs["Fac"])
+    s_nt.links.new(sn_ramp.outputs["Color"], sn_bsdf.inputs["Base Color"])
+    s_nt.links.new(sn_bsdf.outputs["BSDF"], sn_out.inputs["Surface"])
+
+    skirt_mesh.materials.append(skirt_mat)
+    skirt_obj = bpy.data.objects.new("SceneHorizonSkirt", skirt_mesh)
+    skirt_obj["af_env_backdrop"] = True
+    env_col.objects.link(skirt_obj)
+
+
+def _setup_vfx(plan: dict[str, Any], fps: int) -> None:
+    """Create optional anime scene VFX meshes (e.g., Dark Magic crescent slash arc)."""
+    vfx_list = plan.get("vfx")
+    if not isinstance(vfx_list, list) or not vfx_list:
+        return
+    scene = bpy.context.scene
+    vfx_col = bpy.data.collections.new("scene_vfx")
+    scene.collection.children.link(vfx_col)
+
+    for idx, item in enumerate(vfx_list):
+        if not isinstance(item, dict):
+            continue
+        vtype = str(item.get("type") or "")
+        if vtype == "dark_aura":
+            start_sec = float(item.get("start_sec", 0.0))
+            peak_sec = float(item.get("peak_sec", start_sec + 0.5))
+            end_sec = float(item.get("end_sec", start_sec + 1.2))
+            center_yup = item.get("center", [0.0, 0.0, 0.0])
+            radius_a = float(item.get("radius", 0.62))
+            height_a = float(item.get("height", 2.05))
+            flame_count = int(item.get("flame_count", 16))
+            core_col = tuple(float(c) for c in item.get("core_color", [0.03, 0.01, 0.07, 1.0]))
+            edge_col = tuple(float(c) for c in item.get("edge_color", [0.54, 0.12, 1.0, 1.0]))
+            em_strength = float(item.get("emission_strength", 7.5))
+
+            mesh = bpy.data.meshes.new(f"VfxDarkAuraMesh_{idx}")
+            bm = bmesh.new()
+            for fi in range(flame_count):
+                # Open 110-deg camera viewing window toward +Z (front-right in scene) when keep_front_clear=True
+                if bool(item.get("keep_front_clear", True)):
+                    arc_span_a = math.radians(250.0)
+                    base_ang = math.radians(-35.0) + arc_span_a * (fi / float(max(1, flame_count - 1)))
+                else:
+                    base_ang = 2.0 * math.pi * (fi / float(flame_count))
+                r_ring = radius_a * (0.78 + 0.28 * ((fi * 37) % 10) / 10.0)
+                h_blade = height_a * (0.65 + 0.38 * ((fi * 53) % 10) / 10.0)
+                twist_rad = math.radians(42.0 + (fi % 3) * 16.0)
+                w_base = 0.068 + 0.022 * (fi % 3)
+                segs_h = 8
+                prev_ring = None
+                for sh in range(segs_h + 1):
+                    v = sh / float(segs_h)
+                    ang = base_ang + v * twist_rad
+                    rr = r_ring * (1.0 - 0.14 * v + 0.12 * math.sin(v * math.pi * 2.0 + fi))
+                    zz = v * h_blade
+                    w = w_base * ((1.0 - v) ** 0.80) * (0.65 + 0.35 * math.sin(v * math.pi))
+                    cx, cy = rr * math.cos(ang), rr * math.sin(ang)
+                    tx, ty = -math.sin(ang), math.cos(ang)
+                    rx, ry = math.cos(ang), math.sin(ang)
+                    v_l = bm.verts.new((cx - tx * w, cy - ty * w, zz))
+                    v_m = bm.verts.new((cx + rx * (w * 0.32), cy + ry * (w * 0.32), zz))
+                    v_r = bm.verts.new((cx + tx * w, cy + ty * w, zz))
+                    if prev_ring is not None:
+                        pl, pm, pr = prev_ring
+                        f1 = bm.faces.new((pl, pm, v_m, v_l))
+                        f1.material_index = 0
+                        f2 = bm.faces.new((pm, pr, v_r, v_m))
+                        f2.material_index = 1
+                    prev_ring = (v_l, v_m, v_r)
+            bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+            bm.to_mesh(mesh)
+            bm.free()
+
+            mat_core = kit.create_pbr_material(
+                f"VfxAuraCore_{idx}",
+                base_color=(0.004, 0.001, 0.010, 1.0),
+                roughness=0.20,
+                emission_color=(0.012, 0.002, 0.032, 1.0),
+                emission_strength=0.35,
+            )
+            mat_edge = kit.create_pbr_material(
+                f"VfxAuraEdge_{idx}",
+                base_color=edge_col,
+                roughness=0.18,
+                emission_color=edge_col,
+                emission_strength=min(em_strength, 3.2),
+            )
+            mesh.materials.append(mat_core)
+            mesh.materials.append(mat_edge)
+
+            obj = bpy.data.objects.new(f"VfxDarkAura_{idx}", mesh)
+            obj["af_env_backdrop"] = True
+            vfx_col.objects.link(obj)
+            obj.location = kit.yup_to_blender_pos(center_yup)
+            obj.rotation_mode = "XYZ"
+
+            f_pre = max(0.0, start_sec * fps - 1.0)
+            f_start = start_sec * fps
+            f_peak = peak_sec * fps
+            f_end = end_sec * fps
+            f_post = end_sec * fps + 1.0
+
+            action = bpy.data.actions.new(name=f"VfxDarkAuraAnim_{idx}")
+            action.use_fake_user = True
+            slot = action.slots.new(id_type="OBJECT", name=obj.name)
+            cb = anim_utils.action_ensure_channelbag_for_slot(action, slot)
+            obj.animation_data_create()
+            obj.animation_data.action = action
+            obj.animation_data.action_slot = slot
+
+            # Swirling vertical flare-up scale + Z spin
+            scale_keys = [
+                (0.0, (0.0001, 0.0001, 0.0001)),
+                (f_pre, (0.0001, 0.0001, 0.0001)),
+                (f_start, (0.35, 0.35, 0.25)),
+                (f_peak * 0.5 + f_start * 0.5, (0.95, 0.95, 0.90)),
+                (f_peak, (1.15, 1.15, 1.18)),
+                (f_end, (1.28, 1.28, 0.55)),
+                (f_post, (0.0001, 0.0001, 0.0001)),
+            ]
+            for ci in range(3):
+                fc = cb.fcurves.ensure("scale", index=ci, group_name="VFX")
+                for fr, sc in scale_keys:
+                    kp = fc.keyframe_points.insert(float(fr), float(sc[ci]), options={"FAST"})
+                    kp.interpolation = "LINEAR"
+                fc.update()
+            fc_rz = cb.fcurves.ensure("rotation_euler", index=2, group_name="VFX")
+            for fr, ang in ((0.0, 0.0), (f_start, 0.0), (f_peak, 4.2), (f_end, 7.6), (f_post, 8.0)):
+                kp = fc_rz.keyframe_points.insert(float(fr), float(ang), options={"FAST"})
+                kp.interpolation = "LINEAR"
+            fc_rz.update()
+
+            # Pulsing Dark Magic violet point light bathing Yami during flare-up
+            ld = bpy.data.lights.new(f"VfxDarkAuraLight_{idx}", type="POINT")
+            ld.color = (0.58, 0.16, 1.0)
+            ld.energy = 0.0
+            ld.shadow_soft_size = 0.35
+            lo = bpy.data.objects.new(f"VfxDarkAuraLight_{idx}", ld)
+            vfx_col.objects.link(lo)
+            lo.location = kit.yup_to_blender_pos([center_yup[0], center_yup[1] + 1.15, center_yup[2]])
+            for fr, eng in (
+                (0.0, 0.0),
+                (f_pre, 0.0),
+                (f_start, 45.0),
+                (f_peak, 320.0),
+                (f_end, 120.0),
+                (f_post, 0.0),
+            ):
+                ld.energy = float(eng)
+                ld.keyframe_insert(data_path="energy", frame=float(fr))
+            continue
+
+        if vtype != "slash_arc":
+            continue
+        start_sec = float(item.get("start_sec", 0.0))
+        peak_sec = float(item.get("peak_sec", start_sec + 0.08))
+        end_sec = float(item.get("end_sec", start_sec + 0.30))
+        center_yup = item.get("center", [0.0, 1.2, 0.0])
+        rot_deg = item.get("rot_deg", [0.0, 0.0, -38.0])
+        radius_outer = float(item.get("radius", 1.35))
+        band_width = float(item.get("width", 0.28))
+        arc_deg = float(item.get("arc_deg", 145.0))
+        core_col = tuple(float(c) for c in item.get("core_color", [0.04, 0.01, 0.08, 1.0]))
+        edge_col = tuple(float(c) for c in item.get("edge_color", [0.58, 0.14, 1.0, 1.0]))
+        em_strength = float(item.get("emission_strength", 9.0))
+
+        # Build crisp curved crescent ribbon mesh in local XY (radius along X/Y, tapered tips)
+        mesh = bpy.data.meshes.new(f"VfxSlashArcMesh_{idx}")
+        bm = bmesh.new()
+        segs = 32
+        a_start = -math.radians(arc_deg) * 0.5
+        a_span = math.radians(arc_deg)
+        rings: list[tuple[Any, Any, Any]] = []
+        for s in range(segs + 1):
+            u = s / float(segs)
+            ang = a_start + u * a_span
+            taper = math.sin(u * math.pi) ** 0.7
+            w = max(0.008, band_width * taper)
+            r_out = radius_outer
+            r_mid = radius_outer - w * 0.26
+            r_in = radius_outer - w
+            thick = 0.016 * taper
+            ca, sa = math.cos(ang), math.sin(ang)
+            v_out = bm.verts.new((r_out * ca, r_out * sa, 0.0))
+            v_mid = bm.verts.new((r_mid * ca, r_mid * sa, thick))
+            v_in = bm.verts.new((r_in * ca, r_in * sa, 0.0))
+            rings.append((v_out, v_mid, v_in))
+        for s in range(segs):
+            a0, b0, c0 = rings[s]
+            a1, b1, c1 = rings[s + 1]
+            f1 = bm.faces.new((a0, a1, b1, b0))
+            f1.material_index = 1  # bright violet energy outer edge
+            f2 = bm.faces.new((b0, b1, c1, c0))
+            f2.material_index = 0  # dark obsidian magic inner core
+        bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+        bm.to_mesh(mesh)
+        bm.free()
+
+        mat_core = kit.create_pbr_material(
+            f"VfxSlashCore_{idx}",
+            base_color=(0.004, 0.001, 0.010, 1.0),
+            roughness=0.18,
+            emission_color=(0.015, 0.002, 0.04, 1.0),
+            emission_strength=0.30,
+        )
+        mat_edge = kit.create_pbr_material(
+            f"VfxSlashEdge_{idx}",
+            base_color=edge_col,
+            roughness=0.15,
+            emission_color=edge_col,
+            emission_strength=min(em_strength, 3.6),
+        )
+        mesh.materials.append(mat_core)
+        mesh.materials.append(mat_edge)
+
+        obj = bpy.data.objects.new(f"VfxSlashArc_{idx}", mesh)
+        obj["af_env_backdrop"] = True
+        vfx_col.objects.link(obj)
+        obj.matrix_world = _yup_trs_to_blender_mat(center_yup, rot_deg, [1.0, 1.0, 1.0])
+
+        # Animate scale pop-in & dissipate smoothly around the slash beat (zero-scale outside window)
+        f_pre = max(0.0, start_sec * fps - 1.0)
+        f_start = start_sec * fps
+        f_peak = peak_sec * fps
+        f_end = end_sec * fps
+        f_post = end_sec * fps + 1.0
+
+        action = bpy.data.actions.new(name=f"VfxSlashArcAnim_{idx}")
+        action.use_fake_user = True
+        slot = action.slots.new(id_type="OBJECT", name=obj.name)
+        cb = anim_utils.action_ensure_channelbag_for_slot(action, slot)
+        obj.animation_data_create()
+        obj.animation_data.action = action
+        obj.animation_data.action_slot = slot
+
+        f_fade_mid = f_peak + 0.55 * (f_end - f_peak)
+        scale_keys = [
+            (0.0, (0.0001, 0.0001, 0.0001)),
+            (f_pre, (0.0001, 0.0001, 0.0001)),
+            (f_start, (0.45, 0.45, 0.45)),
+            (f_peak, (1.08, 1.08, 1.08)),
+            (f_fade_mid, (1.16, 0.42, 0.18)),
+            (f_end, (0.0001, 0.0001, 0.0001)),
+            (f_post, (0.0001, 0.0001, 0.0001)),
+        ]
+        for ci in range(3):
+            fc = cb.fcurves.ensure("scale", index=ci, group_name="VFX")
+            for fr, sc in scale_keys:
+                kp = fc.keyframe_points.insert(float(fr), float(sc[ci]), options={"FAST"})
+                kp.interpolation = "LINEAR"
+            fc.update()
+
+
 def _setup_nordic_atmosphere() -> None:
     """Create Golden-hour Nordic daylight sky shader, sun/sky lights, and distant horizon skirt."""
     scene = bpy.context.scene
@@ -872,26 +1278,35 @@ def _setup_camera(
         sorted_kfs = sorted(keyframes, key=lambda k: float(k["t_sec"]))
         frames_kf = [float(k["t_sec"]) * float(fps) for k in sorted_kfs]
         locs_kf = [kit.yup_to_blender_pos(k["pos"]) for k in sorted_kfs]
+        interps_kf = [str(k.get("interpolation", "LINEAR")).upper() for k in sorted_kfs]
         quats_kf = anim_actions.enforce_quaternion_continuity(
             [(kit.yup_to_blender_pos(k["target"]) - p).to_track_quat("-Z", "Y") for k, p in zip(sorted_kfs, locs_kf)]
         )
         for ci in range(3):
             fc = cb.fcurves.ensure("location", index=ci, group_name="Camera")
-            for f, v in zip(frames_kf, locs_kf):
+            for f, v, itp in zip(frames_kf, locs_kf, interps_kf):
                 kp = fc.keyframe_points.insert(float(f), float(v[ci]), options={"FAST"})
-                kp.interpolation = "LINEAR"
+                kp.interpolation = itp if itp in ("LINEAR", "BEZIER", "CONSTANT") else "LINEAR"
             fc.update()
         for ci in range(4):
             fc = cb.fcurves.ensure("rotation_quaternion", index=ci, group_name="Camera")
-            for f, q in zip(frames_kf, quats_kf):
+            for f, q, itp in zip(frames_kf, quats_kf, interps_kf):
                 kp = fc.keyframe_points.insert(float(f), float(q[ci]), options={"FAST"})
-                kp.interpolation = "LINEAR"
+                kp.interpolation = itp if itp in ("LINEAR", "BEZIER", "CONSTANT") else "LINEAR"
             fc.update()
         cam_data.lens = float(sorted_kfs[0].get("lens_mm", 35.0))
         if any("lens_mm" in k for k in sorted_kfs):
             for f, k in zip(frames_kf, sorted_kfs):
                 cam_data.lens = float(k.get("lens_mm", cam_data.lens))
                 cam_data.keyframe_insert(data_path="lens", frame=float(f))
+            if cam_data.animation_data and cam_data.animation_data.action:
+                for layer in cam_data.animation_data.action.layers:
+                    for strip in layer.strips:
+                        for cbag in strip.channelbags:
+                            for fc in cbag.fcurves:
+                                for kp, itp in zip(fc.keyframe_points, interps_kf):
+                                    kp.interpolation = itp if itp in ("LINEAR", "BEZIER", "CONSTANT") else "LINEAR"
+                                fc.update()
 
     return {"mode": mode, "keyframes": keyframes}
 
@@ -1005,7 +1420,12 @@ def assemble_scene(
     timeline = list(plan.get("timeline") or [])
     _schedule_timeline(timeline, cast_by_id, actors, fps)
     _apply_foliage_wind_sway(actors, cast_by_id, duration_sec, loop)
-    _setup_nordic_atmosphere()
+    atmosphere = str(plan.get("atmosphere") or "nordic").lower()
+    if atmosphere == "dojo_sunset":
+        _setup_dojo_sunset_atmosphere()
+    else:
+        _setup_nordic_atmosphere()
+    _setup_vfx(plan, fps)
     camera_out = _setup_camera(plan, duration_sec, fps)
 
     bpy.context.view_layer.update()

@@ -29,3 +29,6 @@ evals/benchmarks/results/*
 
 *.tmp
 viz.html
+
+# Local Colab GPU tunnel credentials (never commit)
+.env.colab

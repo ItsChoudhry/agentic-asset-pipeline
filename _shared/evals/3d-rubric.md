@@ -8,11 +8,11 @@ Write concrete visual observations (referencing specific views: front, back, lef
 
 ## Criteria
 
-1. `SILHOUETTE_MATCH`: Recognizable primary and secondary forms matching the brief/concept from front, side, top, and 3/4 views.
-2. `PROPORTIONS_AND_SCALE`: Limb/part ratios match references and read coherently against the 1-meter floor grid.
-3. `STYLE_AND_INSPO_MATCH`: Shape language, bevels, and detail density match the target profile and inspos (or pack `style_anchor`).
-4. `MATERIAL_READABILITY`: Roughness, metallic contrast, albedo value range, and UVs read clearly without smeared/stretched textures.
-5. `ZERO_VISUAL_DEFECTS`: Clay/matcap and wireframe views show clean shading, no inverted faces, z-fighting, floating disconnected parts, or missing backfaces.
+1. `SILHOUETTE_MATCH`: Recognizable primary and secondary forms matching the brief/concept/inspos from front, side, back, top, and 3/4 views. **For `ps4-highres` / high-res organic characters**: FAIL immediately if limbs, torso, head, or hands read as separate primitive spheres/cylinders/capsules jammed together (lumpy ball shoulders, sausage arms, cylinder head, or flat paddle hands on weapon-wielding characters) instead of a continuous, cohesive sculpted anatomy and faithful outfit silhouette.
+2. `PROPORTIONS_AND_SCALE`: Limb/part ratios (head-to-body ratio, shoulder-to-waist V-taper, leg length, outfit drape/hem heights) match references closely and read coherently against the 1-meter floor grid.
+3. `STYLE_AND_INSPO_MATCH`: Shape language, facial likeness, hair silhouette, costume construction, bevels, and detail density genuinely match the target profile and supplied `01_brief/inspos/` images side-by-side (not a vague or simplified lookalike).
+4. `MATERIAL_READABILITY`: Roughness, metallic contrast, albedo value range, crisp facial/emblem linework, and UVs read clearly without smeared/stretched textures or glossy plastic sheen on matte cloth/skin.
+5. `ZERO_VISUAL_DEFECTS`: Clay/matcap, wireframe, and close-up face/hand inspection views show clean shading, smooth organic transitions, no inverted faces, z-fighting, poking under-meshes, floating disconnected parts, or missing backfaces.
 6. `PACK_COHESION` *(required only when asset `pack` is non-empty)*: Scale, palette, and detail density harmonize with sibling pack assets.
 7. `RIG_ALIGNMENT` *(required when bone-bearing rig: `len(skins) > 0` or `rig_archetype` not in `none` / `foliage_vertex_wind`)*: X-ray skeleton joints in `rig_eval_sheet.png` align inside limb/hinge centers without offsets, floating bones, or asymmetry errors.
 8. `DEFORMATION_CLEANLINESS` *(required when bone-bearing rig OR `foliage_vertex_wind`)*: Stress poses show smooth joint bending and zero volume collapse, spikes, candy-wrapper twisting, or cloth-leg bleed; for `foliage_vertex_wind`, `COLOR_0` R/G/B/A wind-weight heatmaps show anchored bases (`0`) and smooth gradients toward tips (`1`).

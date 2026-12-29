@@ -16,3 +16,9 @@ Standalone v1 generates 3D assets locally using Blender 5.3 headless Python (`bp
    - Use `_tools/blender/socket_helpers.py` (`SOCKET_TYPE_REGISTRY`, `add_socket(...)`, `add_standard_humanoid_sockets(...)`) with `+Y` up / `+Z` forward (`+Z` outward normal for `snap` opposing ports).
    - **CRITICAL**: Apply all constructive non-Armature mesh modifiers (`Mirror`, `Bevel`, `Solidify`, etc.) **before** rigging/export, because rigged export passes `export_apply=False`.
 7. Export using `kit.export_glb(filepath, objects, rigged=...)` so `+Y` up, skinning/sockets, and Raylib-safe glTF 2.0 flags are set from the start.
+
+## High-Res Character & Material Lessons
+
+- **Heroic proportions & bone-tail containment**: Use 8-head athletic proportions for humanoid heroes (hips ~50–52% height, V-taper torso, natural S-curve). Keep `hand_*` and `toe_*` bone tails strictly inside fingertip/boot AABBs and `head` tail near crown height.
+- **Overhead shoulder & cape skinning**: Blend `chest <-> shoulder_* <-> upper_arm_*` smoothly across the clavicle/deltoid, and weight right/left shoulder cape caps in lockstep with `upper_arm_*`/`shoulder_*` (reserving `robe_*`/`cape_*` chains for the hanging rear drape) so `+140°` Overhead Reach never pinches or pokes through cloth.
+- **Matte cloth PBR calibration**: Set ORM Green roughness `0.84–0.94` and low `Specular IOR Level` (`0.15–0.22`) on fabric so dark cloth never renders like glossy vinyl; subdivide/bevel all accessories (pouches, buckles, armor pads) instead of using raw 8-vert boxes.

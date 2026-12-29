@@ -273,6 +273,42 @@ def _blender_main() -> int:
     shading.background_color = (0.16, 0.17, 0.20)
     shading.show_cavity = False
 
+    # Sync Principled BSDF Roughness/Metallic onto Workbench viewport material properties
+    # so matte cloth doesn't render with Workbench's default 0.4 plastic sheen.
+    for mat in bpy.data.materials:
+        if mat is None or not getattr(mat, "node_tree", None):
+            continue
+        bsdf = next((n for n in mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None)
+        if bsdf is None:
+            continue
+        r_in = bsdf.inputs.get("Roughness")
+        m_in = bsdf.inputs.get("Metallic")
+        if r_in is not None:
+            if not r_in.is_linked:
+                mat.roughness = float(r_in.default_value)
+            else:
+                # Sample mean Green (roughness) & Blue (metallic) if ORM image texture is linked
+                src_node = r_in.links[0].from_node
+                img_node = src_node if src_node.type == "TEX_IMAGE" else None
+                if img_node is None and src_node.type in ("SEPARATE_COLOR", "SEPRGB"):
+                    c_in = src_node.inputs[0]
+                    if c_in.is_linked and c_in.links[0].from_node.type == "TEX_IMAGE":
+                        img_node = c_in.links[0].from_node
+                if img_node is not None and img_node.image is not None:
+                    px = img_node.image.pixels
+                    n_floats = len(px)
+                    if n_floats >= 4:
+                        import numpy as np
+                        arr = np.empty(n_floats, dtype=np.float32)
+                        px.foreach_get(arr)
+                        rgba = arr.reshape((-1, 4))
+                        step = max(1, len(rgba) // 512)
+                        sample = rgba[::step]
+                        mat.roughness = float(sample[:, 1].mean())
+                        mat.metallic = float(sample[:, 2].mean())
+        if m_in is not None and not m_in.is_linked:
+            mat.metallic = float(m_in.default_value)
+
     dist = radius * 3.1 + 0.35
     views = [
         ("front", "Front (+Z)", Vector((0.0, -1.0, 0.08)).normalized()),
