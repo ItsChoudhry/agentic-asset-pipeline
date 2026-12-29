@@ -193,19 +193,186 @@ def _stack_before_after(before_img: Path, after_img: Path, out_path: Path) -> No
     print(f"pass: wrote stacked BEFORE/AFTER comparison -> {out_path}")
 
 
+def _render_ablation_pareto_pil(summary: dict[str, Any], out_dir_logs: Path, out_path: Path) -> None:
+    """Render 3-panel publication figure: Pareto Frontier, 50-Prompt In-Domain vs OOD Bars, and Training Curves."""
+    W, H = 1480, 500
+    bg = (16, 19, 25)
+    card = (24, 28, 38)
+    grid = (46, 52, 68)
+    text_main = (238, 242, 248)
+    text_sub = (160, 172, 194)
+
+    palette = {
+        "base": (180, 188, 204),
+        "phys_only_kl002": (255, 102, 112),
+        "phys_sem_kl005_s42": (72, 210, 255),
+        "phys_sem_kl005_s2025": (86, 232, 140),
+        "phys_sem_kl020_s42": (182, 130, 255),
+    }
+    short_names = {
+        "base": "Base",
+        "phys_only_kl002": "PhysOnly",
+        "phys_sem_kl005_s42": "P+S(.05,s1)",
+        "phys_sem_kl005_s2025": "P+S(.05,s2)",
+        "phys_sem_kl020_s42": "P+S(.20)",
+    }
+
+    img = Image.new("RGB", (W, H), bg)
+    draw = ImageDraw.Draw(img)
+    conds = summary.get("conditions", {})
+    order = [k for k in ("base", "phys_only_kl002", "phys_sem_kl005_s42", "phys_sem_kl005_s2025", "phys_sem_kl020_s42") if k in conds]
+
+    draw.text(
+        (22, 14),
+        f"4-Way GRPO+LoRA RLVR Ablation & 50-Prompt Generalization ({summary.get('steps_per_condition', 60)} steps x G={summary.get('group_size', 8)} | 25 Unseen Combat + 25 OOD Locomotion)",
+        fill=text_main,
+    )
+    draw.text(
+        (22, 34),
+        f"LoRA r={summary.get('lora_rank', 8)} ({summary.get('trainable_params', 0):,} trainable, {100.0*summary.get('trainable_params',0)/max(1,summary.get('total_params',1)):.2f}%) | GPU: {summary.get('device', 'T4')} | Total runtime: {summary.get('total_elapsed_sec', 0):.0f}s",
+        fill=(72, 210, 255),
+    )
+
+    panels = [(20, 62, 488, 476), (506, 62, 974, 476), (992, 62, 1460, 476)]
+    for box in panels:
+        draw.rounded_rectangle(box, radius=8, fill=card, outline=grid, width=1)
+
+    # Panel 1: Zoomed Pareto Scatter on 25 Unseen Combat — X: Foot Skating v_slip (m/s) vs Y: Latent Semantic Cosine Similarity
+    x0, y0, x1, y1 = panels[0]
+    draw.text((x0 + 14, y0 + 10), "1. Physics vs. Semantic Pareto (25 Unseen Combat)", fill=text_main)
+    px0, py0, px1, py1 = x0 + 56, y0 + 42, x1 - 24, y1 - 68
+    slips = [conds[k]["combat_unseen_25"]["v_slip_mps"]["mean"] for k in order]
+    coss = [conds[k]["combat_unseen_25"]["lat_cos_sim"]["mean"] for k in order]
+    x_min, x_max = max(0.14, min(slips) - 0.025), max(slips) + 0.025
+    y_min, y_max = max(0.75, min(coss) - 0.04), 1.02
+
+    for i in range(5):
+        f = i / 4.0
+        yy = int(round(py1 - f * (py1 - py0)))
+        draw.line([(px0, yy), (px1, yy)], fill=grid, width=1)
+        draw.text((x0 + 6, yy - 6), f"{y_min + f*(y_max-y_min):.2f}", fill=text_sub)
+        xx = int(round(px0 + f * (px1 - px0)))
+        draw.line([(xx, py0), (xx, py1)], fill=grid, width=1)
+        draw.text((xx - 14, py1 + 6), f"{x_min + f*(x_max-x_min):.3f}", fill=text_sub)
+    draw.text((px0 + 44, py1 + 24), "Combat Foot Slip v_slip (m/s, lower=better) ->", fill=text_sub)
+
+    label_offsets = {
+        "base": (-110, 10),
+        "phys_only_kl002": (12, -6),
+        "phys_sem_kl005_s42": (12, -14),
+        "phys_sem_kl005_s2025": (12, 8),
+        "phys_sem_kl020_s42": (-120, -14),
+    }
+    for k in order:
+        sx = conds[k]["combat_unseen_25"]["v_slip_mps"]["mean"]
+        sy = conds[k]["combat_unseen_25"]["lat_cos_sim"]["mean"]
+        xx = int(round(px0 + ((sx - x_min) / max(1e-6, x_max - x_min)) * (px1 - px0)))
+        yy = int(round(py1 - ((sy - y_min) / max(1e-6, y_max - y_min)) * (py1 - py0)))
+        col = palette[k]
+        draw.ellipse([xx - 7, yy - 7, xx + 7, yy + 7], fill=col, outline=(255, 255, 255), width=1)
+        dx, dy = label_offsets.get(k, (10, -8))
+        lbl = f"{short_names[k]} ({sx:.3f}, {sy:.2f})"
+        tx = max(px0 + 4, min(px1 - len(lbl) * 6 - 4, xx + dx))
+        ty = max(py0 + 4, min(py1 - 14, yy + dy))
+        draw.text((tx, ty), lbl, fill=col)
+
+    # Panel 2: Grouped Bar Chart — 25 Unseen Combat vs 25 OOD General p98 Jerk (m/s^3)
+    x0, y0, x1, y1 = panels[1]
+    draw.text((x0 + 14, y0 + 10), "2. Generalization: p98 Jerk (Combat vs OOD)", fill=text_main)
+    px0, py0, px1, py1 = x0 + 56, y0 + 42, x1 - 18, y1 - 68
+    c_jerks = [conds[k]["combat_unseen_25"]["p98_jerk_mps3"]["mean"] for k in order]
+    o_jerks = [conds[k]["general_ood_25"]["p98_jerk_mps3"]["mean"] for k in order]
+    j_max = max(500.0, max(c_jerks + o_jerks) * 1.15)
+    for i in range(5):
+        f = i / 4.0
+        yy = int(round(py1 - f * (py1 - py0)))
+        draw.line([(px0, yy), (px1, yy)], fill=grid, width=1)
+        draw.text((x0 + 6, yy - 6), f"{f*j_max:.0f}", fill=text_sub)
+    # 180 hard gate dashed line
+    yg = int(round(py1 - (180.0 / j_max) * (py1 - py0)))
+    for xx in range(px0, px1, 10):
+        draw.line([(xx, yg), (min(px1, xx + 5), yg)], fill=(86, 232, 140), width=1)
+    draw.text((px0 + 6, yg - 14), "Hard Gate <= 180 m/s^3", fill=(86, 232, 140))
+
+    grp_w = (px1 - px0) / float(len(order))
+    bw = max(10, int(grp_w * 0.32))
+    for i, k in enumerate(order):
+        gx = int(px0 + i * grp_w + grp_w * 0.14)
+        hc = int(round((c_jerks[i] / j_max) * (py1 - py0)))
+        ho = int(round((o_jerks[i] / j_max) * (py1 - py0)))
+        draw.rectangle([gx, py1 - hc, gx + bw, py1], fill=(72, 210, 255))
+        draw.rectangle([gx + bw + 4, py1 - ho, gx + 2 * bw + 4, py1], fill=(182, 130, 255))
+        draw.text((gx, py1 - hc - 13), f"{c_jerks[i]:.0f}", fill=(72, 210, 255))
+        draw.text((gx + bw + 4, py1 - ho - 13), f"{o_jerks[i]:.0f}", fill=(182, 130, 255))
+        draw.text((gx - 4, py1 + 8), short_names[k][:10], fill=palette[k])
+    draw.rectangle([x0 + 14, y1 - 24, x0 + 26, y1 - 14], fill=(72, 210, 255))
+    draw.text((x0 + 30, y1 - 25), "25 Unseen Combat", fill=text_sub)
+    draw.rectangle([x0 + 160, y1 - 24, x0 + 172, y1 - 14], fill=(182, 130, 255))
+    draw.text((x0 + 176, y1 - 25), "25 OOD General Locomotion", fill=text_sub)
+
+    # Panel 3: Training Curve Overlay — 8-Step Avg Foot Slip (m/s) across Ablations
+    x0, y0, x1, y1 = panels[2]
+    draw.text((x0 + 14, y0 + 10), "3. Training Dynamics: 8-Step Avg Foot Slip", fill=text_main)
+    px0, py0, px1, py1 = x0 + 54, y0 + 42, x1 - 18, y1 - 68
+    s_max = 0.50
+    for i in range(5):
+        f = i / 4.0
+        yy = int(round(py1 - f * (py1 - py0)))
+        draw.line([(px0, yy), (px1, yy)], fill=grid, width=1)
+        draw.text((x0 + 6, yy - 6), f"{f*s_max:.2f}", fill=text_sub)
+    yg = int(round(py1 - (0.35 / s_max) * (py1 - py0)))
+    for xx in range(px0, px1, 10):
+        draw.line([(xx, yg), (min(px1, xx + 5), yg)], fill=(86, 232, 140), width=1)
+    draw.text((px0 + 6, yg - 14), "Hard Gate <= 0.35 m/s", fill=(86, 232, 140))
+
+    lx = x0 + 14
+    ly = y1 - 42
+    for cname in ("phys_only_kl002", "phys_sem_kl005_s42", "phys_sem_kl005_s2025", "phys_sem_kl020_s42"):
+        lp = out_dir_logs / f"train_log_{cname}.jsonl"
+        if not lp.is_file():
+            continue
+        rows = [json.loads(ln) for ln in lp.read_text(encoding="utf-8").splitlines() if ln.strip()]
+        raw_s = [float(r["mean_v_slip_mps"]) for r in rows]
+        roll_s = [float(np.mean(raw_s[max(0, i - 7) : i + 1])) for i in range(len(raw_s))]
+        pts = []
+        for idx, v in enumerate(roll_s):
+            fx = idx / float(max(1, len(roll_s) - 1))
+            fy = min(s_max, max(0.0, v)) / s_max
+            pts.append((int(round(px0 + fx * (px1 - px0))), int(round(py1 - fy * (py1 - py0)))))
+        if len(pts) >= 2:
+            draw.line(pts, fill=palette[cname], width=2)
+        draw.rectangle([lx, ly + 2, lx + 10, ly + 10], fill=palette[cname])
+        draw.text((lx + 14, ly), short_names[cname], fill=palette[cname])
+        lx += 16 + len(short_names[cname]) * 6 + 10
+        if lx > x1 - 120:
+            lx = x0 + 14
+            ly += 16
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    img.save(out_path)
+    print(f"pass: wrote ablation Pareto figure -> {out_path}")
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Plot GRPO RLVR training curves and BEFORE/AFTER strips.")
-    parser.add_argument("--log", type=Path, required=True)
-    parser.add_argument("--eval-json", type=Path, required=True)
-    parser.add_argument("--curves-out", type=Path, required=True)
+    parser = argparse.ArgumentParser(description="Plot GRPO RLVR training curves, ablations, and BEFORE/AFTER strips.")
+    parser.add_argument("--log", type=Path, default=None)
+    parser.add_argument("--eval-json", type=Path, default=None)
+    parser.add_argument("--curves-out", type=Path, default=None)
+    parser.add_argument("--ablation-summary", type=Path, default=None)
+    parser.add_argument("--pareto-out", type=Path, default=None)
     parser.add_argument("--before-sheet", type=Path, default=None)
     parser.add_argument("--after-sheet", type=Path, default=None)
     parser.add_argument("--compare-out", type=Path, default=None)
     args = parser.parse_args()
 
-    rows = [json.loads(line) for line in args.log.read_text(encoding="utf-8").splitlines() if line.strip()]
-    ev = json.loads(args.eval_json.read_text(encoding="utf-8"))
-    _render_curves_pil(rows, ev, args.curves_out)
+    if args.log and args.eval_json and args.curves_out:
+        rows = [json.loads(line) for line in args.log.read_text(encoding="utf-8").splitlines() if line.strip()]
+        ev = json.loads(args.eval_json.read_text(encoding="utf-8"))
+        _render_curves_pil(rows, ev, args.curves_out)
+
+    if args.ablation_summary and args.pareto_out:
+        summ = json.loads(args.ablation_summary.read_text(encoding="utf-8"))
+        _render_ablation_pareto_pil(summ, args.ablation_summary.parent, args.pareto_out)
 
     if args.before_sheet and args.after_sheet and args.compare_out:
         _stack_before_after(args.before_sheet, args.after_sheet, args.compare_out)

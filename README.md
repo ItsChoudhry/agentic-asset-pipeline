@@ -19,13 +19,13 @@ Prompt / References
 01_brief      → Creative direction, target dimensions/scale, palette & optional concept art (human kickoff gate)
    │
    ▼
-02_generate   → Local generation (`local-bpy` procedural Blender 5.3 for 3D; local generator / raw PNG for 2D)
+02_generate   → Local procedural Blender 5.3 (`local-bpy`) OR headless Colab GPU (`Hunyuan3D-2.1` / `TRELLIS.2` / `Make-It-Animatable` / `MoMask`)
    │
    ▼
 03_normalize  → Scale, pivot (`bottom-center`), applied transforms, normals, UVs, POT textures (`03_process` for 2D)
    │
    ▼
-04_eval       → Deterministic Raylib/glTF rules (15 3D / 4 2D checks) + fresh-context Vision Judge turntable critique
+04_eval       → Deterministic Raylib/glTF + RLVR physics oracle (up to 46 3D/rig/anim checks; 4 2D checks) + fresh-context Vision Judge
    │
    ▼
 05_export     → Verified package in `exports/<profile>/<id>/` (`<id>.glb`/`.png`, `preview.png`, `manifest.json`)
@@ -51,8 +51,8 @@ Our core research bet is **embedding frontier RL reward functions and benchmarks
 | Paper | Exact Technique Borrowed | How & Where We Apply It in `asset_factory` |
 | :--- | :--- | :--- |
 | ***Are We Ready for RL in Text-to-3D Generation? A Progressive Investigation*** (`AR3D-R1` / `Hi-GRPO`, Zhang et al., CVPR 2026 — [arXiv:2512.10949](https://arxiv.org/abs/2512.10949)) | **Hierarchical Coarse-to-Fine RL (`Hi-GRPO`) + Stage-Specific Reward Ensembles + Multimodal LMM Feedback** | Decouples global silhouette/geometry scoring (`02_generate`) from fine texture/material scoring (`03_normalize`/`04_eval`), pairs deterministic reward ensembles with our fresh-context Vision Judge (`_shared/evals/3d-rubric.md`), and drives group-relative (`Best-of-N` / `GRPO`) rollout ranking. |
-| ***Skin Tokens: A Learned Compact Representation for Unified Autoregressive Rigging*** (`TokenRig`, Zhang et al., 2026 — [arXiv:2602.04805](https://arxiv.org/abs/2602.04805)) | **4-Term GRPO Geometric Rigging Rewards ($R_{vj}, R_{vk}, R_{sc}, R_{mo}$)** | Implements **volumetric joint coverage ($R_{vj}$)**, **bone-mesh containment ($R_{vk}$)**, **skinning coverage & sparsity ($R_{sc}$)**, and **stress-pose deformation smoothness ($R_{mo}$)** directly inside `_tools/validate_3d.py` as both binary gates and scalar rewards — and integrates `TokenRig` as an open-weights neural rigger on Colab. |
-| ***HY-Motion 1.0: Scaling Flow Matching Models for Text-To-Motion Generation*** (Wen et al., 2025 — [arXiv:2512.23464](https://arxiv.org/abs/2512.23464)) | **Structured Semantic Alignment Evaluation (`SSAE`) + Flow-GRPO Physical Plausibility Penalties** | Ported into `_tools/validate_anim.py` and `_shared/evals/3d-anim-rubric.md`: beat-by-beat VLM alignment against `brief.md` (`SSAE`), plus deterministic **foot skating ($v_{\text{slip}}$)**, **ground penetration ($v_{\text{gpen}}$)**, jerk smoothness, and joint-limit penalties — alongside `HY-Motion 1.0` (and MIT/Apache alternatives `DART`/`MoMask`) as a Colab text-to-motion lane. |
+| ***Skin Tokens: A Learned Compact Representation for Unified Autoregressive Rigging*** (`TokenRig`, Zhang et al., 2026 — [arXiv:2602.04805](https://arxiv.org/abs/2602.04805)) | **4-Term GRPO Geometric Rigging Rewards ($R_{vj}, R_{vk}, R_{sc}, R_{mo}$)** | Implemented in `_tools/rlvr_rewards.py` + `_tools/blender/validate_3d.py` as both binary gates and scalar rewards (`R_vk`, `R_vj`, `R_sc` bleed, vectorized NumPy LBS `R_mo`). |
+| ***HY-Motion 1.0: Scaling Flow Matching Models for Text-To-Motion Generation*** (Wen et al., 2025 — [arXiv:2512.23464](https://arxiv.org/abs/2512.23464)) | **Structured Semantic Alignment Evaluation (`SSAE`) + Flow-GRPO Physical Plausibility Penalties** | Implemented in `_tools/rlvr_rewards.py`, `_shared/evals/3d-anim-rubric.md`, and `_tools/colab/train_momask_grpo.py`: deterministic **foot skating ($v_{\text{slip}}$)**, **ground penetration ($v_{\text{gpen}}$)**, jerk smoothness, and joint-limit rewards driving both QA and PyTorch GRPO. |
 | ***Native and Compact Structured Latents for 3D Generation*** (`TRELLIS.2` / `O-Voxel`, Xiang et al., 2025 — [arXiv:2512.14692](https://arxiv.org/abs/2512.14692)) | **Field-Free Open-Surface Topology + Native Multi-Channel PBR + Multi-View Feature/Material Eval (`DINOv2`, `CLIP`, `LPIPS`)** | Sets our `high-poly` character generation bar (separate open surfaces for thin capes/spiky hair + BaseColor/Roughness/Metallic/Opacity maps on Colab `L4`/`A100`) and guides our multi-view `DINOv2`/`CLIP` likeness, delighted-albedo `LPIPS`, and `>= 2.5x` face-to-body UV texel density checks. |
 | ***Make-It-Animatable: An Efficient Framework for Authoring Animation-Ready 3D Characters*** (Guo et al., CVPR 2025 Highlight — [arXiv:2411.18197](https://arxiv.org/abs/2411.18197)) | **Canonical Pose Reset + Standardized Humanoid Skeleton & Finger Skinning (`MIT`)** | Used as our primary `<1s` Colab humanoid auto-rigger for cape-free body + head + finger meshes (`_tools/colab/`) and defines our canonical rest-pose normalization check so SMPL/Mixamo animations retarget cleanly without shoulder twisting. |
 | ***World-Grounded Human Motion Recovery via Gravity-View Coordinates*** (`GVHMR`, Yang et al., SIGGRAPH Asia 2024 — [arXiv:2409.06662](https://arxiv.org/abs/2409.06662)) | **Gravity-View World-Space Trajectory Recovery + Root-Trajectory Stability (`RTE`)** | Used as our Colab video-to-3D mocap extractor (`pipelines/3d-animate/`) for 3D gameplay / martial arts reference videos and defines our drift-free root-trajectory & ground-contact lock checks during headless Blender retargeting. |
@@ -63,7 +63,7 @@ Our core research bet is **embedding frontier RL reward functions and benchmarks
 
 ## Empirical Case Study: End-to-End 3D RLVR & PyTorch GRPO+LoRA
 
-To test whether embedding verifiable 3D/physics rewards directly into the ICM improves both **inference pipelines** and **model weights**, we benchmarked a full `high-poly` anime swordsman (`Yami Sukehiro` + katana + samurai bamboo stand + dojo) on Google AI Ultra Colab (`NVIDIA T4 --high-mem`, **`2.26 CU` total spend** = `2.14 CU` modular generation/rig/motion + `0.12 CU` PyTorch GRPO+LoRA training).
+To test whether embedding verifiable 3D/physics rewards directly into the ICM improves both **inference pipelines** and **model weights**, we benchmarked a full `high-poly` anime swordsman (`Yami Sukehiro` + katana + samurai bamboo stand + dojo) plus a **50-prompt zero-overlap generalization benchmark** ([motion_rlvr_50.json](evals/benchmarks/motion_rlvr_50.json)) on Google AI Ultra Colab (`NVIDIA T4 --high-mem`, **`2.55 CU` total spend** across the entire study).
 
 ### 1. Asset & Neural Rigging Progression (`v1` → `v2`)
 
@@ -91,7 +91,21 @@ We froze `MoMask`'s VQ-VAE, CLIP encoder, and Residual Transformer, injected **2
 
 ![GRPO+LoRA Training Curves](docs/media/grpo_training_curves.png)
 
-### 3. Visual BEFORE vs. AFTER Dojo Scene (Identical Locked Camera)
+### 3. Controlled 4-Way Ablation & 50-Prompt Generalization (`0.29 CU`, `264s` on T4)
+
+To address statistical rigor, OOD forgetting, $\beta_{\text{KL}}$ sensitivity, multi-seed variance, and amplitude collapse, we trained 4 fresh LoRA policies (`60` steps × `G=8` = `480` rollouts each on 16 prompts) and evaluated on **50 strictly held-out prompts** (`25` unseen combat + `25` OOD general locomotion, zero train/eval overlap; Mean ± Std):
+
+| Condition (`_tools/colab/run_rlvr_ablation_suite.py`) | Combat (25) `v_slip` | Combat (25) `p98_jerk` | Combat `lat_cos` | OOD (25) `v_slip` | OOD (25) `lat_cos` | `span_ratio` (50) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`base` (Pretrained `MoMask`, Step 0)** | `0.235 ± 0.097` | `753.3 ± 304.5` | `1.000` | `0.194 ± 0.138` | `1.000` | `0.98 ± 0.10` |
+| **`phys_only_kl002` (Physics only, $\beta=0.02$)** | **`0.200 ± 0.092`** (**-15%**) | **`653.9 ± 225.5`** (**-13%**) | `0.818` *(drift)* | **`0.186 ± 0.129`** | `0.975` | `0.93 ± 0.25` |
+| **`phys_sem_kl005_s42` (Phys + Sem, $\beta=0.05$, seed 42)** | `0.222 ± 0.102` (-6%) | `703.5 ± 223.9` (-7%) | **`0.892`** | `0.190 ± 0.137` | `0.970` | `0.93 ± 0.24` |
+| **`phys_sem_kl005_s2025` (Phys + Sem, $\beta=0.05$, seed 2025)** | `0.212 ± 0.091` (-10%) | `819.7 ± 314.3` *(+9%)* | `0.876` | **`0.185 ± 0.130`** | `0.977` | `0.93 ± 0.21` |
+| **`phys_sem_kl020_s42` (Phys + Sem, $\beta=0.20$, high KL)** | `0.255 ± 0.121` | `762.7 ± 297.1` | `0.852` | `0.209 ± 0.148` | **`0.989`** | **`0.99 ± 0.18`** |
+
+![4-Way GRPO+LoRA Ablation Pareto & Generalization](docs/media/rlvr_ablation_pareto.png)
+
+### 4. Visual BEFORE vs. AFTER Dojo Scene (Identical Locked Camera)
 
 | BEFORE: Base `MoMask` (Pre-RLVR) + 2-Bone Soft-IK | AFTER: GRPO+LoRA (30-Step Pareto) + 2-Bone Soft-IK |
 | :---: | :---: |
@@ -102,8 +116,8 @@ We froze `MoMask`'s VQ-VAE, CLIP encoder, and Residual Transformer, injected **2
 ### Key Research Takeaways (Including Honest Failure Modes)
 
 1. **Binary-Gated GRPO Zero-Gradient Plateau:** All 3 raw base `MoMask` seeds failed the `180 m/s³` jerk gate (`gated_reward = 0.0`, `std = 0` → `grpo_advantage = 0.0`). Training required a continuous soft-curriculum physics reward plus a hard-pass bonus so early rollouts carried useful gradients.
-2. **20fps Linear Resampling Amplifies Jerk `3.375×`:** Resampling 20fps linear glTF keyframes at 30fps creates corners amplified by $(30/20)^3$ in 3rd-derivative jerk. Switching `_tools/blender/retarget_motion.py` to 30fps Catmull-Rom cubic resampling + $C^\infty$ Soft-IK leg foot-locking dropped retargeted jerk from `659.6 → 119.6 m/s³` (base) and `62.9 / 34.2 m/s³` (GRPO+LoRA).
-3. **Physics-vs-Amplitude Specification Gaming (`*`):** By step 80, pure physics rewards (`v_slip` + `jerk`) generalized cleanly to an unseen samurai prompt (`-68%` skating, `-62%` jerk, first raw hard-gate pass), **but compressed swing amplitude (`hand_span: 2.47m → 0.52m`, right at our `0.55m` energy floor)** — visibly seen in the tighter guard follow-through in `AFTER`. **Next milestone:** add a semantic CLIP/TMR text-motion alignment term (`SSAE`) alongside physics rewards so GRPO preserves full dramatic sword arcs while eliminating skating and jerk.
+2. **Physics-vs-Semantic Tradeoff & Zero OOD Forgetting:** On 25 unseen combat prompts, `phys_only_kl002` achieved the largest broad physics gain (`-15%` skating, `-13%` jerk) with **no OOD degradation on 25 general locomotion prompts** (`lat_cos = 0.975`, `v_slip: 0.194 → 0.186`), while dropping combat latent similarity to `0.818`. Adding our reference-anchored semantic/kinetic fidelity reward (`phys_sem_kl005`) restored combat `lat_cos` to `0.892` and preserved full `2.64 m` sword arcs (`46/46 PASS` post-IK), while $\beta_{\text{KL}}=0.20$ over-regularized the policy back to base.
+3. **Inter-Seed Variance & The Frozen 20fps VQ-VAE Ceiling:** Comparing two independent training seeds (`s42` vs `s2025` at 60 steps) revealed real jerk variance (`703.5` vs `819.7 m/s³`) from single-step random-mask ELBO log-probs, and raw 20fps discrete VQ tokens rarely clear `180 m/s³` (`hard_pass = 2–4%` across 50 prompts). Pairing **RLVR** (to improve macro footwork/contact priors) with **deterministic 30fps Catmull-Rom cubic + $C^\infty$ 2-bone Soft-IK retargeting** (`_tools/blender/retarget_motion.py`) consistently clears **`46/46` Raylib checks** (`34–120 m/s³` jerk, `0.00–0.22 m/s` skating).
 
 ---
 
@@ -142,10 +156,10 @@ uv run pytest -v
 |---|---|
 | [AGENTS.md](AGENTS.md) | Agent entry point and task routing rules |
 | [studio/CONTEXT.md](studio/CONTEXT.md) | Conversational Creative Director & multi-asset pack orchestration |
-| [CONTEXT.md](CONTEXT.md) | Umbrella map for `3d-model` and `2d-asset` pipelines |
-| [_shared/CONTEXT.md](_shared/CONTEXT.md) | Target profiles (`default-lowpoly`, `raylib-retro`), Raylib specs, rubrics & JSON schemas |
-| `_templates/` | Blank `asset-3d`, `asset-2d`, and `pack` scaffolds |
-| `_tools/` | Blender 5.3 wrapper/tools, 2D processor, GLTF/3D/2D validators, eval gate, exporter |
+| [CONTEXT.md](CONTEXT.md) | Umbrella map for `3d-model`, `3d-animate`, and `2d-asset` pipelines |
+| [_shared/CONTEXT.md](_shared/CONTEXT.md) | Target profiles (`default-lowpoly`, `high-poly`, `raylib-retro`), Raylib specs, rubrics & JSON schemas |
+| `_templates/` | Blank `asset-3d`, `asset-2d`, `pack`, and `scene` scaffolds |
+| `_tools/` | Blender 5.3 tools, RLVR oracle (`rlvr_rewards.py`), Colab GPU & GRPO trainers, validators, exporter |
 | [evals/CONTEXT.md](evals/CONTEXT.md) | Golden fixtures, judge calibration sheets, studio acceptance cases & benchmarks |
 | [references/README.md](references/README.md) | Drop-in folder for your reference/inspiration images *(contents gitignored)* |
 | [assets/README.md](assets/README.md) | Per-asset working production folders *(contents gitignored)* |
@@ -163,11 +177,9 @@ uv run pytest -v
 
 ---
 
-## Roadmap
+## Next Research & Studio Milestones
 
-See [TODO.md](TODO.md) for upcoming studio capabilities:
-1. **Rigging & Sockets** (`extensions.rig`, `extensions.sockets`)
-2. **Animations** (`extensions.animations`)
-3. **Levels of Detail — LODs** (`extensions.lods`)
-4. **Colab Offloading** (optional remote GPU generation lane)
-5. **Audio & Sound Effects** (3rd pipeline for cohesive game SFX & ambience)
+See [TODO.md](TODO.md) for the full backlog. Active next steps:
+1. **Exact Trajectory-Level GRPO + Pretrained Semantic Alignment (`TMR`/`CLIP`)**: Replace single-step random-mask ELBO log-probs with full unmasking-trajectory gradients and add HumanML3D FID / R-Precision evaluation.
+2. **Levels of Detail (`LODs`)**: Automated multi-LOD glTF chains (`extensions.lods`).
+3. **Audio & Sound Effects**: 3rd pipeline for cohesive game SFX & ambience.
