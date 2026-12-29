@@ -40,4 +40,12 @@ Use this lane for **high-fidelity organic characters, creatures, and detailed sc
      --meta-out assets/<id>/02_generate/autorig_meta.json
    ```
    *(Use `--rig none --sockets none` for static props; adjust `--yaw-deg 90|-90|180` if the raw sculpt is not facing `+Z` forward.)*
-3. **Inspect & gate `02_generate`** via `_tools/blender/inspect_raw.py` as usual, then continue directly into `03_normalize` -> `04_eval` (checking `rig_eval_sheet.png` joint alignment and stress poses!) -> `05_export`.
+3. **Inspect & gate `02_generate`** via `_tools/blender/inspect_raw.py` as usual, then continue directly into `03_normalize` -> `04_eval` (checking `rig_eval_sheet.png` joint alignment, Row 4 1:1 Face/Hair close-ups, and `rlvr_rewards` in `metrics.json`!) -> `05_export`.
+
+## v2 Modular Character, Neural Rig & Motion Tools (RLVR-Gated)
+
+For `high-poly` anime/organic characters where `MESH_LIMB_SEPARATION`, `TEX_FACE_TEXEL_RATIO`, or `SkinTokens` rig gates fail on a single full-body pass:
+- **O-Voxel Open-Surface Sculpt (`L4`/`A100` ≥24GB)**: `_tools/colab/run_trellis2_job.py` (`microsoft/TRELLIS.2`, MIT, native PBR + open surfaces for capes/spiky hair).
+- **Modular Head+Hair + Body Assembly (`0 CU` Blender)**: `_tools/blender/assemble_modular_char.py` stitches a dedicated high-res Head+Hair onto a cape-free Body, relieves SDF thigh webbing (`--carve-thigh-gap`), packs **3×+ Face UV texel density**, splits PBR material slots (`mat_face`/`mat_hair`/`mat_cloth`/`mat_metal`), and applies **Anime Sphere Normal Transfer**.
+- **Neural Auto-Rigging (`T4`+)**: `_tools/rig_client.py --engine mia|unirig|skintokens` (`Make-It-Animatable` MIT `<1s` humanoid + fingers; `UniRig`/`SkinTokens` for creatures/cloth chains).
+- **Colab Motion & Retargeting (`T4`+)**: `_tools/motion_client.py --engine gvhmr|hymotion|momask --seeds 42,108,777` (with RLVR Best-of-N selection) → `_tools/blender/retarget_motion.py --lock-feet --bake-secondary`.
