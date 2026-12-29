@@ -356,20 +356,24 @@ def _run_momask_job(repo_dir: Path, venv_py: Path, job: dict[str, Any]) -> Path:
     env = os.environ.copy()
     env["MPLBACKEND"] = "Agg"
 
-    # Run gen_t2m.py with NumPy 1.26 legacy alias shim (np.float/np.int/np.bool)
+    # Run gen_t2m.py with NumPy 1.26 legacy alias shim (outputs to repo_dir/generation/af_seed_<seed>/)
+    ext_name = f"af_seed_{seed}"
+    gen_dir = repo_dir / "generation" / ext_name
+    if gen_dir.is_dir():
+        shutil.rmtree(gen_dir, ignore_errors=True)
     shim = (
         "import sys, runpy, numpy as np\n"
         "for k, v in (('float', float), ('int', int), ('bool', bool), ('complex', complex)):\n"
         "    if not hasattr(np, k): setattr(np, k, v)\n"
-        f"sys.argv = ['gen_t2m.py', '--gpu_id', '0', '--ext', 'af_seed_{seed}', "
+        f"sys.argv = ['gen_t2m.py', '--gpu_id', '0', '--ext', {ext_name!r}, "
         f"'--text_prompt', {prompt!r}, '--motion_length', {str(motion_len)!r}, "
-        f"'--seed', {str(seed)!r}, '--out_dir', {str(work_dir)!r}]\n"
+        f"'--seed', {str(seed)!r}, '--repeat_times', '1']\n"
         "runpy.run_path('gen_t2m.py', run_name='__main__')\n"
     )
     _run([str(venv_py), "-c", shim], cwd=repo_dir, env=env)
-    npys = list(work_dir.glob("**/*.npy"))
+    npys = sorted(list(gen_dir.glob("**/*.npy")), key=lambda p: p.stat().st_mtime, reverse=True)
     if not npys:
-        raise FileNotFoundError(f"MoMask produced no .npy joint array under {work_dir}")
+        raise FileNotFoundError(f"MoMask produced no .npy joint array under {gen_dir}")
     conv = (
         "import json, numpy as np\n"
         f"j = np.load({str(npys[0])!r})\n"
