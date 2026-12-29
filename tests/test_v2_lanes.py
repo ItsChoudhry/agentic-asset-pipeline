@@ -21,6 +21,7 @@ V2_SCRIPTS = [
     ROOT / "_tools" / "rig_client.py",
     ROOT / "_tools" / "motion_client.py",
     ROOT / "_tools" / "blender" / "assemble_modular_char.py",
+    ROOT / "_tools" / "blender" / "finalize_neural_rig.py",
     ROOT / "_tools" / "blender" / "retarget_motion.py",
 ]
 
