@@ -35,7 +35,10 @@ def _run_composite_mode(argv: list[str]) -> int:
     label_h = 22
     header_h = 34
     cols = 3
-    rows = 3
+    extra_tiles = tiles[8:]
+    base_slots = 9  # 8 standard tiles + 9th concept/stats tile
+    total_slots = base_slots + len(extra_tiles)
+    rows = max(3, math.ceil(total_slots / float(cols)))
 
     cell_w = tile_sz
     cell_h = tile_sz + label_h
@@ -53,7 +56,7 @@ def _run_composite_mode(argv: list[str]) -> int:
     )
     draw.text((pad, 10), title, fill=(235, 240, 245), font=font)
 
-    for idx, item in enumerate(tiles[: cols * rows]):
+    for idx, item in enumerate(tiles[:8]):
         r = idx // cols
         c = idx % cols
         x0 = pad + c * (cell_w + pad)
@@ -68,39 +71,53 @@ def _run_composite_mode(argv: list[str]) -> int:
         draw.text((x0 + 6, y0 + tile_sz + 5), item["label"], fill=(225, 230, 235), font=font)
 
     # 9th cell: concept image or stats card
-    if len(tiles) < 9:
-        idx = 8
-        r = idx // cols
-        c = idx % cols
-        x0 = pad + c * (cell_w + pad)
-        y0 = header_h + pad + r * (cell_h + pad)
-        if args.concept is not None and args.concept.is_file():
-            with Image.open(args.concept) as cim:
-                cim_rgb = cim.convert("RGB")
-                cim_rgb.thumbnail((tile_sz, tile_sz), Image.Resampling.LANCZOS)
-                bg = Image.new("RGB", (tile_sz, tile_sz), (32, 34, 38))
-                ox = (tile_sz - cim_rgb.width) // 2
-                oy = (tile_sz - cim_rgb.height) // 2
-                bg.paste(cim_rgb, (ox, oy))
-                canvas.paste(bg, (x0, y0))
-            lbl = "Concept Reference"
-        else:
-            draw.rectangle([x0, y0, x0 + tile_sz - 1, y0 + tile_sz - 1], fill=(32, 35, 41))
-            lines = [
-                "Asset Summary",
-                f"Meshes: {stats.get('meshes', 0)}",
-                f"Triangles: {stats.get('triangles', 0)}",
-                f"Vertices: {stats.get('vertices', 0)}",
-                f"Materials: {stats.get('materials', 0)}",
-                f"Size Y-up (m):",
-                f"  {stats.get('size_yup', [])}",
-                f"Grid: 1.0m floor square",
-            ]
-            for li, ln in enumerate(lines):
-                draw.text((x0 + 12, y0 + 16 + li * 20), ln, fill=(210, 218, 226), font=font)
-            lbl = "Stats / 1m Scale"
-        draw.rectangle([x0, y0 + tile_sz, x0 + cell_w - 1, y0 + cell_h - 1], fill=(38, 42, 48))
-        draw.text((x0 + 6, y0 + tile_sz + 5), lbl, fill=(225, 230, 235), font=font)
+    idx = 8
+    r = idx // cols
+    c = idx % cols
+    x0 = pad + c * (cell_w + pad)
+    y0 = header_h + pad + r * (cell_h + pad)
+    if args.concept is not None and args.concept.is_file():
+        with Image.open(args.concept) as cim:
+            cim_rgb = cim.convert("RGB")
+            cim_rgb.thumbnail((tile_sz, tile_sz), Image.Resampling.LANCZOS)
+            bg = Image.new("RGB", (tile_sz, tile_sz), (32, 34, 38))
+            ox = (tile_sz - cim_rgb.width) // 2
+            oy = (tile_sz - cim_rgb.height) // 2
+            bg.paste(cim_rgb, (ox, oy))
+            canvas.paste(bg, (x0, y0))
+        lbl = "Concept Reference"
+    else:
+        draw.rectangle([x0, y0, x0 + tile_sz - 1, y0 + tile_sz - 1], fill=(32, 35, 41))
+        lines = [
+            "Asset Summary",
+            f"Meshes: {stats.get('meshes', 0)}",
+            f"Triangles: {stats.get('triangles', 0)}",
+            f"Vertices: {stats.get('vertices', 0)}",
+            f"Materials: {stats.get('materials', 0)}",
+            f"Size Y-up (m):",
+            f"  {stats.get('size_yup', [])}",
+            f"Grid: 1.0m floor square",
+        ]
+        for li, ln in enumerate(lines):
+            draw.text((x0 + 12, y0 + 16 + li * 20), ln, fill=(210, 218, 226), font=font)
+        lbl = "Stats / 1m Scale"
+    draw.rectangle([x0, y0 + tile_sz, x0 + cell_w - 1, y0 + cell_h - 1], fill=(38, 42, 48))
+    draw.text((x0 + 6, y0 + tile_sz + 5), lbl, fill=(225, 230, 235), font=font)
+
+    # Optional extra close-up tiles (Row 4+: e.g. 1:1 Face/Hair Front, 3/4, Matcap)
+    for e_i, item in enumerate(extra_tiles):
+        slot_idx = 9 + e_i
+        er = slot_idx // cols
+        ec = slot_idx % cols
+        ex0 = pad + ec * (cell_w + pad)
+        ey0 = header_h + pad + er * (cell_h + pad)
+        tile_path = Path(item["path"])
+        if tile_path.is_file():
+            with Image.open(tile_path) as im:
+                im_rgb = im.convert("RGB").resize((tile_sz, tile_sz), Image.Resampling.LANCZOS)
+                canvas.paste(im_rgb, (ex0, ey0))
+        draw.rectangle([ex0, ey0 + tile_sz, ex0 + cell_w - 1, ey0 + cell_h - 1], fill=(46, 36, 48))
+        draw.text((ex0 + 6, ey0 + tile_sz + 5), item["label"], fill=(245, 230, 210), font=font)
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
     canvas.save(args.out, format="PNG")
@@ -137,6 +154,11 @@ def _blender_main() -> int:
         type=Path,
         default=None,
         help="Optional 01_brief/concept.png to include in the contact sheet",
+    )
+    parser.add_argument(
+        "--head-closeup",
+        action="store_true",
+        help="Force Row 4 1:1 Head/Face/Hair close-up inspection tiles (auto-enabled on high-poly humanoid characters)",
     )
     args = parser.parse_args(kit.parse_blender_argv())
 
@@ -380,6 +402,40 @@ def _blender_main() -> int:
             bpy.data.objects.remove(wobj, do_unlink=True)
         for obj in meshes:
             obj.hide_render = False
+
+        # Mandatory 1:1 Head/Face/Hair Close-Up Row for high-poly humanoid characters
+        is_tall_char = (
+            sz_y[1] >= 1.15 * max(sz_y[0], sz_y[2], 1e-4)
+            and total_tris >= 2500
+        )
+        if args.head_closeup or is_tall_char:
+            head_z_bl = mn_bl.z + sz_bl.z * 0.87
+            head_center = Vector((center.x, center.y, head_z_bl))
+            head_dist = max(sz_bl.z * 0.34, 0.35)
+            target_empty.location = head_center
+
+            shading.light = "STUDIO"
+            shading.color_type = "TEXTURE"
+            for h_key, h_lbl, h_dir in (
+                ("head_front", "1:1 Face/Hair Front", Vector((0.0, -1.0, 0.05)).normalized()),
+                ("head_34", "1:1 Face/Hair 3/4", Vector((0.55, -0.82, 0.14)).normalized()),
+            ):
+                cam_obj.location = head_center + h_dir * head_dist
+                out_h = tmp_dir / f"{h_key}.png"
+                scene.render.filepath = str(out_h)
+                bpy.ops.render.render(write_still=True)
+                tiles_manifest.append({"label": h_lbl, "path": str(out_h)})
+
+            shading.light = "MATCAP"
+            shading.studio_light = "check_normal+y.exr"
+            shading.color_type = "SINGLE"
+            shading.single_color = (0.85, 0.85, 0.85)
+            cam_obj.location = head_center + Vector((0.35, -0.92, 0.10)).normalized() * head_dist
+            out_hm = tmp_dir / "head_matcap.png"
+            scene.render.filepath = str(out_hm)
+            bpy.ops.render.render(write_still=True)
+            tiles_manifest.append({"label": "1:1 Face/Hair Matcap", "path": str(out_hm)})
+            target_empty.location = center
 
         tiles_json = tmp_dir / "tiles.json"
         tiles_json.write_text(json.dumps(tiles_manifest), encoding="utf-8")

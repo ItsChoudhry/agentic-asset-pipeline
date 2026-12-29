@@ -51,7 +51,9 @@
           "passed": { "type": "boolean" },
           "message": { "type": "string" },
           "actual": {},
-          "limit": {}
+          "limit": {},
+          "score": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+          "paper": { "type": "string" }
         }
       }
     },
@@ -95,6 +97,23 @@
         "rig": { "type": ["object", "null"] },
         "sockets": { "type": "array", "items": { "type": "object" } },
         "animations": { "type": "array", "items": { "type": "object" } }
+      }
+    },
+    "rlvr_rewards": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["schema_version", "raw_composite_reward", "gated_reward", "hard_checks_passed"],
+      "properties": {
+        "schema_version": { "type": "string" },
+        "coarse_geometry_reward": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+        "fine_texture_reward": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+        "rigging_reward": { "type": ["number", "null"] },
+        "motion_reward": { "type": ["number", "null"] },
+        "raw_composite_reward": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+        "gated_reward": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+        "hard_checks_passed": { "type": "boolean" },
+        "gates_enforced": { "type": "boolean" },
+        "details": { "type": "object" }
       }
     }
   },

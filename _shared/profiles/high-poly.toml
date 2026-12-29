@@ -111,3 +111,19 @@ deterministic_must_pass_all = true
 visual_binary_checks_must_pass_all = true
 require_fresh_judge_context = true
 max_iterations = 3
+
+[rlvr_gates]
+# Enforces SOTA 3D RLVR verifiable checks (SkinTokens, HY-Motion/GVHMR, TRELLIS.2/PartUV)
+enforce = true
+min_bone_containment = 0.72
+min_volumetric_coverage = 0.55
+max_bilateral_bleed_ratio = 0.04
+max_stress_stretch_p99 = 2.35
+disallow_analytic_fallback = true
+min_thigh_gap_ratio = 0.015
+min_face_texel_ratio = 1.5
+max_albedo_shadow_clip_ratio = 0.35
+max_foot_skate_mps = 0.35
+max_ground_penetration_m = 0.03
+max_jerk_mps3 = 180.0
+max_grip_lock_error_m = 0.08

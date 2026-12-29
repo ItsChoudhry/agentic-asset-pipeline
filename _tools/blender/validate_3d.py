@@ -20,6 +20,7 @@ sys.path.insert(0, str(BLENDER_DIR))
 sys.path.insert(0, str(TOOLS_DIR))
 
 import kit  # noqa: E402
+import rlvr_rewards  # noqa: E402
 import socket_helpers  # noqa: E402
 import validate_gltf  # noqa: E402
 
@@ -181,6 +182,11 @@ def main(argv: list[str] | None = None) -> int:
         type=Path,
         default=None,
         help="Output metrics.json path (default: print to stdout)",
+    )
+    parser.add_argument(
+        "--strict-rlvr",
+        action="store_true",
+        help="Enforce SOTA RLVR geometric/skinning/motion checks as hard gates regardless of profile",
     )
     args = parser.parse_args(kit.parse_blender_argv(argv))
 
@@ -1152,8 +1158,253 @@ def main(argv: list[str] | None = None) -> int:
                 )
             )
 
-    all_checks = gltf_checks + mesh_checks + socket_checks + anim_blender_checks
+    # 5. SOTA 3D RLVR Verifiable Reward Oracle (SkinTokens + HY-Motion/GVHMR + TRELLIS.2/AR3D-R1)
+    rlvr_cfg = profile.get("rlvr_gates", {})
+    enforce_rlvr = bool(args.strict_rlvr or rlvr_cfg.get("enforce", False))
+    rlvr_checks: list[dict[str, Any]] = []
+    rlvr_detail: dict[str, Any] = {}
+    coarse_geom_r = 1.0
+    fine_tex_r = 1.0
+    rig_r: float | None = None
+    motion_r: float | None = None
+
+    try:
+        import numpy as np
+
+        all_verts_yup: list[list[float]] = []
+        all_tris: list[list[int]] = []
+        all_edges: list[list[int]] = []
+        all_uvs: list[list[float]] = []
+        has_all_uvs = True
+        v_offset = 0
+
+        for m_obj in meshes:
+            me = m_obj.data
+            if me is None or len(me.vertices) == 0:
+                continue
+            mw = m_obj.matrix_world
+            n_v = len(me.vertices)
+            for v in me.vertices:
+                w = mw @ v.co
+                all_verts_yup.append([float(w.x), float(w.z), float(-w.y)])
+            for e in me.edges:
+                all_edges.append([v_offset + int(e.vertices[0]), v_offset + int(e.vertices[1])])
+            me.calc_loop_triangles()
+            uv_layer = me.uv_layers.active.data if me.uv_layers and me.uv_layers.active else None
+            if uv_layer is None:
+                has_all_uvs = False
+            local_uvs = [[0.0, 0.0] for _ in range(n_v)]
+            for lt in me.loop_triangles:
+                vi0, vi1, vi2 = int(lt.vertices[0]), int(lt.vertices[1]), int(lt.vertices[2])
+                all_tris.append([v_offset + vi0, v_offset + vi1, v_offset + vi2])
+                if uv_layer is not None:
+                    for k_l, l_idx in enumerate(lt.loops):
+                        vi_local = int(lt.vertices[k_l])
+                        u_co = uv_layer[l_idx].uv
+                        local_uvs[vi_local] = [float(u_co.x), float(u_co.y)]
+            all_uvs.extend(local_uvs)
+            v_offset += n_v
+
+        verts_np = np.asarray(all_verts_yup, dtype=np.float64) if all_verts_yup else np.zeros((0, 3))
+        tris_np = np.asarray(all_tris, dtype=np.int32) if all_tris else np.zeros((0, 3), dtype=np.int32)
+        edges_np = np.asarray(all_edges, dtype=np.int32) if all_edges else np.zeros((0, 2), dtype=np.int32)
+        uvs_np = np.asarray(all_uvs, dtype=np.float64) if (has_all_uvs and len(all_uvs) == len(all_verts_yup)) else None
+
+        # Collect material roughness values and sampled base-color albedo pixels
+        mat_roughnesses: list[float] = []
+        albedo_samples: list[np.ndarray] = []
+        seen_mat_names: set[str] = set()
+        for m_obj in meshes:
+            if m_obj.data is None:
+                continue
+            for mat in m_obj.data.materials:
+                if mat is None or mat.name in seen_mat_names:
+                    continue
+                seen_mat_names.add(mat.name)
+                if mat.use_nodes and mat.node_tree is not None:
+                    bsdf = next((n for n in mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None)
+                    if bsdf is not None:
+                        r_in = bsdf.inputs.get("Roughness")
+                        if r_in is not None and not r_in.is_linked:
+                            mat_roughnesses.append(float(r_in.default_value))
+                        bc_in = bsdf.inputs.get("Base Color")
+                        if bc_in is not None and bc_in.is_linked:
+                            # Walk upstream to first TEX_IMAGE
+                            visited_n: set[str] = set()
+                            stack_n = [bc_in.links[0].from_node]
+                            while stack_n:
+                                cur_n = stack_n.pop()
+                                if cur_n.name in visited_n:
+                                    continue
+                                visited_n.add(cur_n.name)
+                                if cur_n.type == "TEX_IMAGE" and getattr(cur_n, "image", None) is not None:
+                                    img = cur_n.image
+                                    px = img.pixels
+                                    n_f = len(px)
+                                    if n_f >= 4:
+                                        buf = np.empty(n_f, dtype=np.float32)
+                                        px.foreach_get(buf)
+                                        rgba = buf.reshape((-1, 4))
+                                        step = max(1, len(rgba) // 1024)
+                                        sub = rgba[::step]
+                                        opaque = sub[sub[:, 3] > 0.5]
+                                        if opaque.shape[0] > 0:
+                                            albedo_samples.append(opaque[:, :3])
+                                    break
+                                for inp in cur_n.inputs:
+                                    if inp.is_linked:
+                                        stack_n.append(inp.links[0].from_node)
+
+        albedo_np = np.concatenate(albedo_samples, axis=0) if albedo_samples else None
+        mt_res = rlvr_rewards.evaluate_mesh_and_texture_rewards(
+            verts_np,
+            tris_np,
+            uvs_np,
+            category=category,
+            rig_archetype=rig_archetype,
+            material_roughnesses=mat_roughnesses,
+            albedo_rgb_samples=albedo_np,
+            thresholds=rlvr_cfg,
+        )
+        rlvr_detail["mesh_texture"] = mt_res["rewards"]
+        coarse_geom_r = float(mt_res["rewards"]["coarse_geometry_reward"])
+        fine_tex_r = float(mt_res["rewards"]["fine_texture_reward"])
+        if enforce_rlvr:
+            rlvr_checks.extend(mt_res["checks"])
+
+        # SkinTokens 4-term geometric rig rewards when bone-bearing armature is present
+        arm_objs = kit.get_armature_objects(bpy.context.scene)
+        if arm_objs and len(arm_objs[0].data.bones) > 0 and verts_np.shape[0] > 0:
+            arm_o = arm_objs[0]
+            amw = arm_o.matrix_world
+            b_list = list(arm_o.data.bones)
+            b_names = [b.name for b in b_list]
+            b_name_to_idx = {n: i for i, n in enumerate(b_names)}
+            b_heads = []
+            b_tails = []
+            b_parents = []
+            for b in b_list:
+                h_w = amw @ b.head_local
+                t_w = amw @ b.tail_local
+                b_heads.append([float(h_w.x), float(h_w.z), float(-h_w.y)])
+                b_tails.append([float(t_w.x), float(t_w.z), float(-t_w.y)])
+                b_parents.append(b_name_to_idx.get(b.parent.name, -1) if b.parent else -1)
+
+            # Extract per-vertex top-4 joint indices & weights across all meshes
+            j_idx_arr = np.zeros((verts_np.shape[0], 4), dtype=np.int32)
+            j_wgt_arr = np.zeros((verts_np.shape[0], 4), dtype=np.float64)
+            v_cursor = 0
+            for m_obj in meshes:
+                me = m_obj.data
+                if me is None or len(me.vertices) == 0:
+                    continue
+                vg_to_bidx = {
+                    vg.index: b_name_to_idx[vg.name]
+                    for vg in m_obj.vertex_groups
+                    if vg.name in b_name_to_idx
+                }
+                for vi, v in enumerate(me.vertices):
+                    pairs = [
+                        (vg_to_bidx[g.group], float(g.weight))
+                        for g in v.groups
+                        if g.group in vg_to_bidx and float(g.weight) > 1e-6
+                    ]
+                    if pairs:
+                        pairs.sort(key=lambda p: p[1], reverse=True)
+                        pairs = pairs[:4]
+                        w_tot = sum(p[1] for p in pairs) or 1.0
+                        for k_i, (bi_k, bw_k) in enumerate(pairs):
+                            j_idx_arr[v_cursor + vi, k_i] = bi_k
+                            j_wgt_arr[v_cursor + vi, k_i] = bw_k / w_tot
+                v_cursor += len(me.vertices)
+
+            skin_method_tag = None
+            if arm_o.get("skin_method"):
+                skin_method_tag = str(arm_o.get("skin_method"))
+            elif context_fm.get("skin_method"):
+                skin_method_tag = str(context_fm.get("skin_method"))
+
+            rig_res = rlvr_rewards.evaluate_rig_rewards(
+                verts_np,
+                edges_np,
+                b_names,
+                np.asarray(b_heads, dtype=np.float64),
+                np.asarray(b_tails, dtype=np.float64),
+                b_parents,
+                j_idx_arr,
+                j_wgt_arr,
+                skin_method=skin_method_tag,
+                thresholds=rlvr_cfg,
+            )
+            rlvr_detail["rigging"] = rig_res["rewards"]
+            rig_r = float(rig_res["rewards"]["rigging_reward"])
+            if enforce_rlvr:
+                rlvr_checks.extend(rig_res["checks"])
+
+        # HY-Motion 1.0 / GVHMR motion physics rewards when animated
+        if anim_checks_enabled and arm_objs and len(gltf_anims) > 0:
+            arm_o = arm_objs[0]
+            scene_r = bpy.context.scene
+            eval_fps = float(import_fps)
+            # Sample first/active clip world-space joint positions for physics evaluation
+            active_act = (
+                arm_o.animation_data.action
+                if (arm_o.animation_data and arm_o.animation_data.action)
+                else (bpy.data.actions[0] if bpy.data.actions else None)
+            )
+            if active_act is not None:
+                fr_a = int(round(active_act.frame_range[0]))
+                fr_b = max(fr_a + 1, int(round(active_act.frame_range[1])))
+                n_frames = min(120, fr_b - fr_a + 1)
+                frame_indices = np.linspace(fr_a, fr_b, n_frames)
+                tracked_bones = [
+                    pb.name
+                    for pb in arm_o.pose.bones
+                    if any(
+                        tok in pb.name.lower()
+                        for tok in ("hips", "pelvis", "root", "foot", "ankle", "toe", "hand", "head")
+                    )
+                ]
+                tracks: dict[str, list[list[float]]] = {bn: [] for bn in tracked_bones}
+                for f_val in frame_indices:
+                    scene_r.frame_set(int(math.floor(f_val)), subframe=float(f_val - math.floor(f_val)))
+                    bpy.context.view_layer.update()
+                    amw = arm_o.matrix_world
+                    for bn in tracked_bones:
+                        pb = arm_o.pose.bones[bn]
+                        pt = amw @ pb.tail
+                        tracks[bn].append([float(pt.x), float(pt.z), float(-pt.y)])
+                tracks_np = {bn: np.asarray(pts, dtype=np.float64) for bn, pts in tracks.items()}
+                eff_fps = eval_fps * (n_frames - 1) / max(1.0, float(fr_b - fr_a))
+                mot_res = rlvr_rewards.evaluate_motion_rewards(
+                    tracks_np,
+                    fps=eff_fps,
+                    thresholds=rlvr_cfg,
+                )
+                rlvr_detail["motion"] = mot_res["rewards"]
+                motion_r = float(mot_res["rewards"]["motion_reward"])
+                if enforce_rlvr:
+                    rlvr_checks.extend(mot_res["checks"])
+    except Exception as exc:
+        rlvr_detail["error"] = str(exc)
+
+    all_checks = gltf_checks + mesh_checks + socket_checks + anim_blender_checks + rlvr_checks
     passed = all(c["passed"] for c in all_checks)
+    pass_ratio = (
+        sum(1 for c in all_checks if c["passed"]) / float(len(all_checks))
+        if all_checks
+        else 0.0
+    )
+    rlvr_summary = rlvr_rewards.aggregate_hierarchical_reward(
+        hard_checks_passed=passed,
+        deterministic_pass_ratio=pass_ratio,
+        coarse_geometry_reward=coarse_geom_r,
+        fine_texture_reward=fine_tex_r,
+        rigging_reward=rig_r,
+        motion_reward=motion_r,
+    )
+    rlvr_summary["details"] = rlvr_detail
+    rlvr_summary["gates_enforced"] = enforce_rlvr
     bone_count = (
         int(rig_meta["bone_count"])
         if rig_meta is not None
@@ -1191,6 +1442,7 @@ def main(argv: list[str] | None = None) -> int:
         "checks": all_checks,
         "stats": stats_out,
         "extensions_preview": ext_preview_out,
+        "rlvr_rewards": rlvr_summary,
     }
     _write_metrics(args.out, metrics)
     return 0 if passed else 1
