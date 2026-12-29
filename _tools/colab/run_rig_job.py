@@ -128,13 +128,19 @@ def _setup_mia() -> tuple[Path, Path]:
         _run([uv_bin, "pip", "install", "--python", str(venv_py), "-r", str(req)], cwd=repo_dir)
     _run([uv_bin, "pip", "install", "--python", str(venv_py), "huggingface_hub", "trimesh", "pygltflib"])
 
-    # Pre-download weights & data/Mixamo/bones.fbx to repo root via huggingface_hub
-    if not (repo_dir / "data" / "Mixamo" / "bones.fbx").is_file():
+    # Pre-download weights & Mixamo bones*.fbx template via huggingface_hub
+    if not (repo_dir / "output").is_dir() or not any((repo_dir / "output").glob("best*")):
         dl_code = (
             "from huggingface_hub import snapshot_download; "
             f"snapshot_download('jasongzy/Make-It-Animatable', local_dir={str(repo_dir)!r})"
         )
         _run([str(venv_py), "-c", dl_code], cwd=repo_dir)
+    if not (repo_dir / "data" / "Mixamo" / "bones.fbx").is_file():
+        dl_bones = (
+            "from huggingface_hub import snapshot_download; "
+            f"snapshot_download('jasongzy/Mixamo', repo_type='dataset', allow_patterns=['bones*.fbx'], local_dir={str(repo_dir / 'data' / 'Mixamo')!r})"
+        )
+        _run([str(venv_py), "-c", dl_bones], cwd=repo_dir)
     marker.write_text("ok\n", encoding="utf-8")
     return repo_dir, venv_py
 
@@ -220,20 +226,13 @@ def _run_mia_job(repo_dir: Path, venv_py: Path, job: dict[str, Any]) -> Path:
     env = os.environ.copy()
     env["MPLBACKEND"] = "Agg"
 
-    # Self-heal legacy nested output/data & output/output layout if present from earlier run
+    # Ensure Mixamo bones*.fbx template & checkpoints are present
     if not (repo_dir / "data" / "Mixamo" / "bones.fbx").is_file():
-        nested_data = repo_dir / "output" / "data"
-        nested_out = repo_dir / "output" / "output"
-        if nested_data.is_dir():
-            shutil.copytree(nested_data, repo_dir / "data", dirs_exist_ok=True)
-        if nested_out.is_dir():
-            shutil.copytree(nested_out, repo_dir / "output", dirs_exist_ok=True)
-        if not (repo_dir / "data" / "Mixamo" / "bones.fbx").is_file():
-            dl_code = (
-                "from huggingface_hub import snapshot_download; "
-                f"snapshot_download('jasongzy/Make-It-Animatable', local_dir={str(repo_dir)!r})"
-            )
-            _run([str(venv_py), "-c", dl_code], cwd=repo_dir)
+        dl_bones = (
+            "from huggingface_hub import snapshot_download; "
+            f"snapshot_download('jasongzy/Mixamo', repo_type='dataset', allow_patterns=['bones*.fbx'], local_dir={str(repo_dir / 'data' / 'Mixamo')!r})"
+        )
+        _run([str(venv_py), "-c", dl_bones], cwd=repo_dir)
 
     driver = (
         "import sys, os, shutil\n"
