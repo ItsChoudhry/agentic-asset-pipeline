@@ -6,6 +6,7 @@ Stable cross-pipeline L3 references for **static 3D mesh, sculpting, rigging, sk
 
 Every profile defines explicit `[budgets_3d.*]` and `[generation_profiles.{character,environment,object}]` sections for consistent type-specific fidelity, while separating high-poly hero assets from modular prop generation:
 
+- [mid-poly.toml](profiles/mid-poly.toml) — **Stylized mid-poly North Star** (*Fat Goblins* diorama PBR: `<= 8,500` tris characters, `<= 8,000` tris environments, `<= 4,000` tris objects, `1024px` POT, strict geometric precision + visual likeness + kitchen send-back loop).
 - [high-poly.toml](profiles/high-poly.toml) — **High-poly hero** static 3D PBR, sculpting, rigging & skinning (`<= 35,000` tris characters, `<= 20,000` tris environments, `<= 12,000` tris objects, `2048px` POT textures, strict `[rlvr_gates]`).
 - [modular-prop.toml](profiles/modular-prop.toml) — **Modular prop / kit-piece** generation (`0.25m` grid snap, `2%` dimension tolerance, `<= 3,000` tris objects, `<= 6,000` tris environments, strict zero-clipping & manifold `[rlvr_gates]`).
 - [default-lowpoly.toml](profiles/default-lowpoly.toml) — Stylized low-poly PBR budgets for Raylib 3D/2D (`<= 1,500` tris objects/props, `<= 5,000` tris characters, `512px`/`1024px` textures).

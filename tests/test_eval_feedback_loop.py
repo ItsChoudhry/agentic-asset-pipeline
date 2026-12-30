@@ -18,6 +18,8 @@ sys.path.insert(0, str(ROOT / "_tools"))
 import eval_feedback  # noqa: E402
 import eval_gate  # noqa: E402
 import rlvr_rewards  # noqa: E402
+import visual_likeness  # noqa: E402
+from PIL import Image, ImageDraw
 
 
 def _make_closed_box(
@@ -118,7 +120,7 @@ def _make_smooth_uv_sphere(radius: float = 0.5, rings: int = 14, segs: int = 24)
 
 def test_profiles_configure_character_environment_object_and_distinct_tiers() -> None:
     profiles_dir = ROOT / "_shared" / "profiles"
-    expected_profiles = ("high-poly", "modular-prop", "default-lowpoly", "raylib-retro")
+    expected_profiles = ("mid-poly", "high-poly", "modular-prop", "default-lowpoly", "raylib-retro")
     loaded: dict[str, dict] = {}
     for name in expected_profiles:
         p = profiles_dir / f"{name}.toml"
@@ -134,13 +136,17 @@ def test_profiles_configure_character_environment_object_and_distinct_tiers() ->
             assert gp["canonical_facing"] == "+Z"
             assert len(gp["prompt_modifiers"]) >= 1
 
-    # Distinct high-poly hero vs modular-prop generation tiers
+    # Distinct mid-poly stylized, high-poly hero, and modular-prop generation tiers
+    assert loaded["mid-poly"]["profile"]["tier"] == "mid-poly-stylized"
+    assert loaded["mid-poly"]["eval_thresholds"]["kitchen_send_back"] is True
+    assert loaded["mid-poly"]["rlvr_gates"]["enforce"] is True
     assert loaded["high-poly"]["profile"]["tier"] == "high-poly-hero"
     assert loaded["modular-prop"]["profile"]["tier"] == "modular-prop"
     assert loaded["high-poly"]["generation_profiles"]["character"]["default_lane"] == "colab-gen3d"
     assert loaded["modular-prop"]["generation_profiles"]["object"]["default_lane"] == "local-bpy"
     assert (
         loaded["high-poly"]["budgets_3d"]["object"]["max_triangles"]
+        > loaded["mid-poly"]["budgets_3d"]["object"]["max_triangles"]
         > loaded["modular-prop"]["budgets_3d"]["object"]["max_triangles"]
     )
     assert loaded["modular-prop"]["coordinate_system"]["grid_snap_m"] == 0.25
@@ -330,3 +336,77 @@ def test_eval_gate_emits_schema_valid_json_feedback_and_consumes_prompt_modifier
     assert "carve_clipping_clearance" in applied["geometry_repair_actions"]
     assert "remesh_watertight" in applied["geometry_repair_actions"]
     assert "boost_face_detail_pass" in applied["geometry_repair_actions"]
+
+    # Verify Kitchen Send-Back Ticket was dispatched to 02_generate and clears automatically on pass!
+    ticket_path = asset_dir / "02_generate" / "kitchen_ticket.json"
+    assert ticket_path.is_file(), "eval_gate must dispatch kitchen_ticket.json to owning stage"
+    ticket = json.loads(ticket_path.read_text(encoding="utf-8"))
+    assert ticket["stage"] == "02_generate"
+    assert ticket["target_asset"] == "02_generate/raw.glb"
+    assert "MESH_CLIPPING_INTERPENETRATION" in ticket["failed_rule_ids"]
+
+    # Simulate orientation-only failure -> must send ticket specifically to 03_normalize (not 02_generate!)
+    metrics_norm = {
+        "schema_version": "1.0.0",
+        "asset_id": "hero-test",
+        "kind": "3d",
+        "category": "character",
+        "profile": "mid-poly",
+        "target_file": "03_normalize/normalized.glb",
+        "passed": False,
+        "checks": [
+            {
+                "rule_id": "MESH_ORIENTATION_ALIGNMENT",
+                "passed": False,
+                "message": "Model rotated 90deg sideways",
+            }
+        ],
+    }
+    (asset_dir / "04_eval" / "metrics.json").write_text(json.dumps(metrics_norm), encoding="utf-8")
+    rc2 = eval_gate.main([str(asset_dir), "--attempt", "2"])
+    assert rc2 == 1
+    assert not ticket_path.exists(), "stale 02_generate ticket must be cleared when routed to 03_normalize"
+    norm_ticket = asset_dir / "03_normalize" / "kitchen_ticket.json"
+    assert norm_ticket.is_file()
+    nt_data = json.loads(norm_ticket.read_text(encoding="utf-8"))
+    assert nt_data["stage"] == "03_normalize"
+    assert nt_data["target_asset"] == "03_normalize/normalized.glb"
+    assert nt_data["overrides"]["reorient_plus_z"] is True
+
+    # On pass -> all kitchen tickets cleared!
+    metrics_pass = dict(metrics_norm, passed=True, checks=[{"rule_id": "MESH_ORIENTATION_ALIGNMENT", "passed": True, "message": "ok"}])
+    (asset_dir / "04_eval" / "metrics.json").write_text(json.dumps(metrics_pass), encoding="utf-8")
+    (asset_dir / "04_eval" / "visual_eval.md").write_text(
+        "---\nverdict: pass\nroute_on_fail: none\ncriteria:\n  SILHOUETTE_MATCH: pass\n---\nClean.\n",
+        encoding="utf-8",
+    )
+    rc3 = eval_gate.main([str(asset_dir), "--attempt", "3"])
+    assert rc3 == 0
+    assert not norm_ticket.exists(), "passing eval must clear all stale kitchen tickets"
+
+
+def test_visual_likeness_passes_matching_render_and_fails_mismatched_render(tmp_path: Path) -> None:
+    def _draw_knight_icon(path: Path, body_rgb: tuple[int, int, int], shape: str = "knight") -> None:
+        im = Image.new("RGB", (256, 256), (110, 115, 125))
+        dr = ImageDraw.Draw(im)
+        if shape == "knight":
+            dr.rectangle([88, 120, 168, 220], fill=body_rgb)
+            dr.ellipse([96, 52, 160, 120], fill=(165, 178, 98))
+            dr.pieslice([92, 34, 164, 96], 180, 360, fill=(130, 140, 155))
+        else:
+            dr.rectangle([20, 180, 236, 210], fill=body_rgb)
+        im.save(path)
+
+    ref = tmp_path / "concept.png"
+    good = tmp_path / "render_good.png"
+    bad = tmp_path / "render_bad.png"
+    _draw_knight_icon(ref, (40, 105, 225), "knight")
+    _draw_knight_icon(good, (45, 110, 220), "knight")
+    _draw_knight_icon(bad, (220, 50, 40), "bar")
+
+    res_good = visual_likeness.evaluate_visual_likeness(ref, render_path=good, min_score=0.55)
+    res_bad = visual_likeness.evaluate_visual_likeness(ref, render_path=bad, min_score=0.55)
+    assert res_good["passed"] is True
+    assert res_good["score"] > 0.80
+    assert res_bad["passed"] is False
+    assert res_bad["score"] < 0.55

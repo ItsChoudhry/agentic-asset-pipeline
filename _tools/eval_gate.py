@@ -24,7 +24,6 @@ GEN_OWNED_RULES = {
     "MESH_OPEN_BOUNDARY_SEAMS",
     "MESH_CLIPPING_INTERPENETRATION",
     "MESH_GEOMETRIC_DISTORTION_MANIFOLD",
-    "MESH_ORIENTATION_ALIGNMENT",
     "MESH_FEATURE_PROMINENCE",
     "RIG_SINGLE_SKIN",
     "RIG_BONE_BUDGET",
@@ -38,6 +37,10 @@ GEN_OWNED_RULES = {
     "SOCKET_SPEC_COMPLETE",
     "SOCKET_PARENT_EXISTS",
     "SOCKET_BOUNDS_SANITY",
+}
+
+BRIEF_OWNED_RULES = {
+    "VISUAL_LIKENESS_MATCH",
 }
 
 ANIM_AUTHOR_RULES = {
@@ -418,7 +421,9 @@ def main(argv: list[str] | None = None) -> int:
                 else:
                     route_on_fail = "02_choreo"
             else:
-                if any(rule in GEN_OWNED_RULES for rule in failed_rules):
+                if any(rule in BRIEF_OWNED_RULES for rule in failed_rules):
+                    route_on_fail = "01_brief"
+                elif any(rule in GEN_OWNED_RULES for rule in failed_rules):
                     route_on_fail = "02_generate"
                 else:
                     route_on_fail = "03_normalize" if kind == "3d" else "03_process"
@@ -431,7 +436,7 @@ def main(argv: list[str] | None = None) -> int:
                 valid_routes = {"01_anim_brief", "02_choreo", "04_anim_export"}
                 default_route = "02_choreo"
             else:
-                valid_routes = {"02_generate", "03_normalize", "03_process"}
+                valid_routes = {"01_brief", "02_generate", "03_normalize", "03_process"}
                 default_route = "02_generate"
             route_on_fail = visual_route if visual_route in valid_routes else default_route
             reason_list = ", ".join(failed_criteria) or (visual_verdict or "invalid visual_eval.md")
@@ -472,13 +477,14 @@ def main(argv: list[str] | None = None) -> int:
 
     id_label = "scene" if mode == "scene" else "asset"
     feedback_rel = None
+    ticket_rel = None
     if mode == "asset":
         try:
             sys.path.insert(0, str(Path(__file__).resolve().parent))
             import eval_feedback  # noqa: E402
 
             asset_category = str(ctx_fm.get("category") or (metrics.get("category") if isinstance(metrics, dict) else "object"))
-            fb_path = eval_feedback.emit_from_asset_dir(
+            fb_path, ticket_path = eval_feedback.emit_from_asset_dir(
                 asset_dir,
                 asset_id=target_id,
                 category=asset_category,
@@ -486,11 +492,15 @@ def main(argv: list[str] | None = None) -> int:
                 attempt=attempt,
                 passed=final_pass,
                 route_on_fail=route_on_fail,
+                kind=kind,
                 metrics=metrics if isinstance(metrics, dict) else None,
                 failed_visual_criteria=failed_criteria,
                 root=root,
+                dispatch_ticket=True,
             )
             feedback_rel = fb_path.relative_to(asset_dir).as_posix()
+            if ticket_path is not None:
+                ticket_rel = ticket_path.relative_to(asset_dir).as_posix()
         except Exception as exc:
             print(f"warning: failed to emit feedback_loop.json: {exc}", file=sys.stderr)
 
@@ -506,6 +516,8 @@ def main(argv: list[str] | None = None) -> int:
     ]
     if feedback_rel:
         check_body.append(f"- feedback_json: {feedback_rel}")
+    if ticket_rel:
+        check_body.append(f"- kitchen_ticket: {ticket_rel}")
     if mode == "clip":
         check_body.insert(3, f"- clip: {args.clip}")
     check_path.write_text("\n".join(check_body) + "\n", encoding="utf-8", newline="\n")

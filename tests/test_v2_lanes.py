@@ -13,6 +13,7 @@ V2_STATIC_SCRIPTS = [
     ROOT / "_tools" / "rlvr_rewards.py",
     ROOT / "_tools" / "eval_feedback.py",
     ROOT / "_tools" / "eval_gate.py",
+    ROOT / "_tools" / "visual_likeness.py",
     ROOT / "_tools" / "gen3d_client.py",
     ROOT / "_tools" / "rig_client.py",
     ROOT / "_tools" / "colab" / "run_hunyuan3d_job.py",
@@ -21,6 +22,7 @@ V2_STATIC_SCRIPTS = [
     ROOT / "_tools" / "blender" / "assemble_modular_char.py",
     ROOT / "_tools" / "blender" / "finalize_neural_rig.py",
     ROOT / "_tools" / "blender" / "autorig_3d.py",
+    ROOT / "_tools" / "blender" / "repair_3d.py",
     ROOT / "_tools" / "blender" / "validate_3d.py",
 ]
 

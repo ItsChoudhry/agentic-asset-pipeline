@@ -7,7 +7,7 @@ One job: turn a user's prompt, inspiration files, or multi-asset pack request in
 - Working (this run): `../packs/{pack-id}/CONTEXT.md`
 - Reference (every run): `references/intake-playbook.md`
 - Reference (every run): `references/production-orchestration.md`
-- Reference (every run): `../_shared/profiles/default-lowpoly.toml`
+- Reference (every run): `../_shared/profiles/mid-poly.toml`
 - Reference (every run): `../_shared/profiles/modular-prop.toml`
 
 Do NOT load: `_shared/schemas/`, `_shared/evals/`, stage `03_*`/`04_*`/`05_*` contracts, or files outside this repository.
