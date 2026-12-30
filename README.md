@@ -94,6 +94,33 @@ To test $\beta_{\text{KL}}$ sensitivity, amplitude preservation, multi-seed vari
 
 ---
 
+## Test Models & Scene Media (`docs/media/test-case/`)
+
+All rendered videos, storyboards, and model/rig inspection sheets from the training & evaluation runs are archived under [`docs/media/test-case/`](docs/media/test-case/):
+
+### Scene Videos & Storyboards
+
+| Artifact | Video (`.mp4`) | Storyboard | What It Shows |
+| :--- | :---: | :---: | :--- |
+| **3-Way Side-by-Side Comparison** | [yami_3way_comparison.mp4](docs/media/test-case/scenes/yami_3way_comparison.mp4) | [honest_visual_comparison.jpg](docs/media/honest_visual_comparison.jpg) | Procedural `v1` vs. Neural Mesh `v2` vs. Full Neural + GRPO RLVR side by side |
+| **1. Pre-Research Procedural (`v1`)** | [scene_v1_procedural_choreo.mp4](docs/media/test-case/scenes/scene_v1_procedural_choreo.mp4) | [storyboard_v1_procedural.jpg](docs/media/test-case/scenes/storyboard_v1_procedural.jpg) | Hand-built mesh + DSL choreo (cuts bamboo #1–#2, stuck on #3, dark flare, screen split) |
+| **2. Neural Mesh + Choreo (`v2`)** | [scene_v2_neural_choreo.mp4](docs/media/test-case/scenes/scene_v2_neural_choreo.mp4) | [storyboard_v2_neural_choreo.jpg](docs/media/test-case/scenes/storyboard_v2_neural_choreo.jpg) | `Hunyuan3D-2.1` + `Make-It-Animatable` rig in same scene (aligned katana, broken neck seam) |
+| **3a. RLVR BEFORE (`MoMask` Base)** | [scene_rlvr_before_base.mp4](docs/media/test-case/scenes/scene_rlvr_before_base.mp4) | [storyboard_rlvr_before_base.png](docs/media/test-case/scenes/storyboard_rlvr_before_base.png) | Pretrained `MoMask` Step 0 + Soft-IK (`46/46` PASS, no bamboo cut) |
+| **3b. RLVR AFTER (GRPO Run 1)** | [scene_rlvr_after_run1.mp4](docs/media/test-case/scenes/scene_rlvr_after_run1.mp4) | [storyboard_rlvr_after_run1.png](docs/media/test-case/scenes/storyboard_rlvr_after_run1.png) | PyTorch `GRPO+LoRA` Run 1 (`v_slip -62%`, `p98_jerk -47%`, compressed swing) |
+| **3c. RLVR AFTER (50-Prompt `phys_sem`)** | [scene_rlvr_after_phys_sem.mp4](docs/media/test-case/scenes/scene_rlvr_after_phys_sem.mp4) | [storyboard_rlvr_after_phys_sem.png](docs/media/test-case/scenes/storyboard_rlvr_after_phys_sem.png) | 50-prompt ablation `phys_sem_kl005` policy (full span restored, still misses target & clips) |
+
+### Test Models & Rig Sheets
+
+| Asset | Turntable Contact Sheet | Rig Stress Sheet | Notes |
+| :--- | :---: | :---: | :--- |
+| **Yami Sukehiro (`v1` Monolithic)** | [yami_v1_contact_sheet.jpg](docs/media/test-case/models/yami_v1_contact_sheet.jpg) | [yami_v1_rig_eval.png](docs/media/test-case/models/yami_v1_rig_eval.png) | `33/35` FAIL (`1.01×` face UV, `0.009H` thigh gap, heuristic rig) |
+| **Yami Sukehiro (`v2` Modular + MIA)** | [yami_v2_contact_sheet.jpg](docs/media/test-case/models/yami_v2_contact_sheet.jpg) | [yami_v2_rig_eval.png](docs/media/test-case/models/yami_v2_rig_eval.png) | `36/36` PASS (`4.98×` face UV, `R_mo = 0.928`), rough neck seam & close-up face |
+| **Yami Katana** | [yami_katana_contact_sheet.png](docs/media/test-case/models/yami_katana_contact_sheet.png) | — | Procedural katana prop (`5,720` tris, `1.28 m`, `socket_grip` + `socket_tip`) |
+| **Samurai Bamboo Stand** | [bamboo_stand_contact_sheet.png](docs/media/test-case/models/bamboo_stand_contact_sheet.png) | — | Procedural `tameshigiri` target (`7,740` tris, `1.68 m`) |
+| **Dojo Courtyard Map** | [dojo_courtyard_contact_sheet.png](docs/media/test-case/models/dojo_courtyard_contact_sheet.png) | — | Procedural courtyard environment (`18,780` tris, `24 m × 24 m`) |
+
+---
+
 ## What Still Works in This Repository
 
 While the end-to-end neural + RLVR experiment failed visually, the underlying **deterministic Raylib-first asset factory & evaluation harness** remains intact and runnable locally:
