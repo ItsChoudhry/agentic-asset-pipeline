@@ -9,13 +9,13 @@
 Use this pipeline when you want **cohesive, game-ready stylized assets** (for Raylib, Godot, Bevy, or custom C/C++ engines) instead of raw, unrigged AI meshes that clip, float, or break in-engine:
 - **Verified before export:** Every asset must pass deterministic geometry, manifold, PBR, rig, stress-pose clipping, and perceptual likeness checks **plus** an isolated binary Vision Judge.
 - **Self-correcting send-back loop:** Failed checks write structured JSON feedback (`feedback_loop.json` + `kitchen_ticket.json`) straight back to the stage that owns the root cause (`01_brief`, `02_generate`, or `03_normalize`) so it fixes the asset and re-runs cleanly.
-- **Runs 100% locally:** Built for stylized `mid-poly` / `low-poly` PBR in local Blender 5.3 (`0` cloud credits required), with an experimental Colab lane (`Hunyuan3D-2.1`) for `high-poly` sculpts.
+- **Runs locally in Blender 5.3:** Built for stylized `mid-poly` and `low-poly` PBR locally, with an experimental Colab lane (`Hunyuan3D-2.1`) for `high-poly` sculpts.
 
 ---
 
 ## Showcase (`mid-poly` Stylized Pack — Built Locally in Blender 5.3)
 
-All three assets below were generated locally (`0` cloud GPU credits) from `01_brief/concept.png` sheets and iterated automatically through the send-back loop until 100% of deterministic RLVR checks and fresh Vision Judge criteria passed:
+All three assets below were generated locally from `01_brief/concept.png` sheets and iterated automatically through the send-back loop until 100% of deterministic RLVR checks and fresh Vision Judge criteria passed:
 
 | Asset | Category | Tris / Budget | Likeness | Deterministic Evals | Vision Judge | Iterations |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: |
@@ -26,7 +26,7 @@ All three assets below were generated locally (`0` cloud GPU credits) from `01_b
 ### Siege Catapult (`object` — beveled timber, open 6-spoke wheels, satin iron, `mount_base` & `fx_launch` sockets)
 ![Goblin Siege Catapult Contact Sheet](docs/media/mid-poly-showcase/goblin-siege-catapult_contact.jpg)
 
-### Goblin Knight (`character` — 22-bone `humanoid_core` rig, 1:1 face/helmet close-ups, stress-pose deformation & sockets)
+### Goblin Knight (`character` — 22-bone `humanoid_core` rig, zoomed head/face inspection row, stress-pose deformation & sockets)
 ![Goblin Knight Contact Sheet](docs/media/mid-poly-showcase/goblin-knight_contact.jpg)
 ![Goblin Knight Rig, Sockets & Stress Poses](docs/media/mid-poly-showcase/goblin-knight_rig.jpg)
 
@@ -100,7 +100,7 @@ This pipeline is organized with **Interpretable Context Methodology (ICM)**: eve
 
 | Profile | Tier | Default Lane | Char / Env / Obj Budgets | Best For |
 | :--- | :--- | :--- | :--- | :--- |
-| [**`mid-poly.toml`**](_shared/profiles/mid-poly.toml) *(North Star)* | `mid-poly-stylized` | `local-bpy` | `8.5k` / `8k` / `4k` tris, `1024px` POT | Chunky stylized PBR diorama games (*Fat Goblins* style), `0.5m` grid snap |
+| [**`mid-poly.toml`**](_shared/profiles/mid-poly.toml) *(North Star)* | `mid-poly-stylized` | `local-bpy` | `8.5k` / `8k` / `4k` tris, `1024px` POT | Chunky stylized medieval/diorama PBR games, `0.5m` grid snap |
 | [`high-poly.toml`](_shared/profiles/high-poly.toml) *(experimental)* | `high-poly-hero` | `colab-gen3d` (char/obj), `local-bpy` (env) | `35k` / `20k` / `12k` tris, `2048px` POT | Experimental Colab `Hunyuan3D-2.1` neural sculpt lane (capacity & seam sensitive) |
 | [`modular-prop.toml`](_shared/profiles/modular-prop.toml) | `modular-prop` | `local-bpy` | `8k` / `6k` / `3k` tris, `1024px` POT | `0.25m` snapped kits, `2%` scale tolerance, `snap_*` ports |
 | [`default-lowpoly.toml`](_shared/profiles/default-lowpoly.toml) | `stylized-lowpoly` | `local-bpy` | `5k` / `3k` / `1.5k` tris, `512–1024px` POT | Lightweight stylized Raylib assets |
@@ -125,7 +125,7 @@ The verification stack combines verifiable geometry/rigging checks inspired by r
    - Separates coarse silhouette/topology defects (`02_generate`) from fine PBR/UV/normalization issues (`03_normalize`).
    - Enforces `TEX_ALBEDO_DELIGHT`, `MAT_ROUGHNESS_SPREAD`, and `VISUAL_LIKENESS_MATCH` (foreground Silhouette IoU + multi-scale HOG contour cosine + HSV color-palette similarity between `concept.png` and Front / 3/4 Hero turntable tiles).
 4. **Fresh-Context Binary Vision Judge (`_shared/evals/3d-rubric.md`)**:
-   - Inspects `contact_sheet.png` (including mandatory **Row 4 `1:1 Face/Hair` close-ups** for characters) and `rig_eval_sheet.png` in an isolated context with critique-first binary pass/fail criteria (never 1–5 score averaging).
+   - Inspects `contact_sheet.png` (including a dedicated zoomed head/face close-up row for characters so fine defects don't hide in full-body views) and `rig_eval_sheet.png` in an isolated context with critique-first binary pass/fail criteria (never 1–5 score averaging).
 
 ### Upstream Root-Cause Decision Engine (`_tools/eval_feedback.py`)
 Every failure emits `04_eval/feedback_loop.json` (schema v1.2.0) and dispatches `kitchen_ticket.json` using three deterministic rules:
