@@ -1,8 +1,14 @@
 #!/usr/bin/env python3
-"""Deterministic apples-to-apples EEVEE scene renderer for BEFORE vs AFTER RLVR research comparisons.
+"""Deterministic apples-to-apples EEVEE scene renderer with Two-Handed Katana Grip IK & Torso Collision Guard.
 
-Loads the dojo courtyard, samurai bamboo stand, katana (attached to `hand_r`), and any
-retargeted Yami clip GLB, rendering a locked-camera 6-panel keyframe strip + smooth GIF.
+Fixes raw single-hand sword misalignment and bulky-character arm-torso clipping by:
+  1. Pushing both wrist targets cleanly outside Yami's chest/head/pelvis collision capsules.
+  2. Solving exact katana orientation from the natural two-handed hilt vector (or forearm outward
+     aim when hands separate), pinning `socket_grip` (Z=0.24m) to `hand_r` palm.
+  3. Solving analytical 2-bone Arm IK (`upper_arm_l -> forearm_l -> hand_l`) so the left hand
+     physically grips the katana's lower hilt (Z=0.07m) without floating or torso clipping.
+  4. Placing the samurai bamboo stand strictly outside Yami's full-clip body envelope right at
+     the katana blade's peak forward cutting reach.
 """
 
 from __future__ import annotations
@@ -19,7 +25,7 @@ from typing import Any
 
 if "--_compose" not in sys.argv:
     import bpy
-    from mathutils import Euler, Matrix, Vector
+    from mathutils import Euler, Matrix, Quaternion, Vector
 
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import kit  # noqa: E402
@@ -56,10 +62,8 @@ def _setup_lighting_and_world(scene: bpy.types.Scene) -> None:
         pass
     scene.view_settings.exposure = 0.15
 
-    # Warm dusk-dojo sky world
     if scene.world is None:
         scene.world = bpy.data.worlds.new("DojoWorld")
-    scene.world.use_nodes = True
     nt = scene.world.node_tree
     bg = next((n for n in nt.nodes if n.type == "BACKGROUND"), None)
     if bg is not None:
@@ -84,36 +88,228 @@ def _setup_lighting_and_world(scene: bpy.types.Scene) -> None:
     _add_light("FillFront", "AREA", 95.0, (0.78, 0.86, 1.0), (2.6, -2.5, 2.0), (70.0, 0.0, 42.0), size=3.0)
 
 
-def _attach_katana_to_hand(arm_obj: bpy.types.Object, katana_objs: list[bpy.types.Object]) -> None:
-    """Attach katana root cleanly to Yami's right hand bone (`hand_r`) aligned along sword grip."""
-    hand_bone = None
-    for cand in ("hand_r", "mixamorig_righthand"):
-        if cand in arm_obj.data.bones:
-            hand_bone = cand
-            break
-    if not hand_bone:
-        return
-    roots = _roots_of(katana_objs)
-    if not roots:
-        return
-    # Create holder empty parented to bone `hand_r`
-    holder = bpy.data.objects.new("KatanaHandHolder", None)
-    bpy.context.scene.collection.objects.link(holder)
-    holder.parent = arm_obj
-    holder.parent_type = "BONE"
-    holder.parent_bone = hand_bone
-    holder.matrix_parent_inverse = Matrix.Identity(4)
-    # Place hilt grip in palm and point blade FORWARD/OUTWARD along thumb-side of hand (not backward!)
-    holder.location = Vector((0.0, 0.03, 0.0))
-    holder.rotation_euler = Euler((math.radians(-85.0), math.radians(180.0), math.radians(12.0)), "XYZ")
+def _solve_bone_aim(pb: bpy.types.PoseBone, target_dir_arm: Vector) -> Quaternion:
+    pb.rotation_mode = "QUATERNION"
+    pb.rotation_quaternion = Quaternion((1.0, 0.0, 0.0, 0.0))
+    bpy.context.view_layer.update()
+    cur_dir = (pb.matrix.to_3x3() @ Vector((0.0, 1.0, 0.0))).normalized()
+    delta_arm = cur_dir.rotation_difference(target_dir_arm.normalized())
+    new_q_arm = (delta_arm @ pb.matrix.to_quaternion()).normalized()
+    parent_q_arm = pb.parent.matrix.to_quaternion() if pb.parent else Quaternion((1.0, 0.0, 0.0, 0.0))
+    rest_rel = (
+        (pb.bone.parent.matrix_local.to_quaternion().inverted() @ pb.bone.matrix_local.to_quaternion())
+        if pb.bone.parent
+        else pb.bone.matrix_local.to_quaternion()
+    )
+    return (rest_rel.inverted() @ parent_q_arm.inverted() @ new_q_arm).normalized()
 
-    for r in roots:
-        r.parent = holder
+
+def _solve_two_bone_arm_ik(
+    arm_obj: bpy.types.Object,
+    upper_name: str,
+    fore_name: str,
+    hand_name: str,
+    target_wrist_world: Vector,
+    elbow_pole_world: Vector,
+) -> None:
+    """Analytical Law-of-Cosines 2-bone Arm IK keeping elbow outward (never clipping torso)."""
+    amw = arm_obj.matrix_world
+    amw_inv = amw.inverted()
+    mat3_inv = amw_inv.to_3x3()
+
+    pb_u = arm_obj.pose.bones[upper_name]
+    pb_f = arm_obj.pose.bones[fore_name]
+    b_u = arm_obj.data.bones[upper_name]
+    b_f = arm_obj.data.bones[fore_name]
+    b_h = arm_obj.data.bones[hand_name]
+
+    l1 = float((b_f.head_local - b_u.head_local).length)
+    l2 = float((b_h.head_local - b_f.head_local).length)
+
+    S = amw @ pb_u.head
+    D = target_wrist_world - S
+    dist = D.length
+    if dist < 1e-4:
+        return
+    min_r = abs(l1 - l2) + 0.04
+    max_r = 0.985 * (l1 + l2)
+    d_c = max(min_r, min(max_r, dist))
+    D_hat = D / dist
+    T_c = S + D_hat * d_c
+
+    pole = elbow_pole_world - elbow_pole_world.dot(D_hat) * D_hat
+    if pole.length < 1e-4:
+        pole = Vector((0.0, 0.0, -1.0)) - Vector((0.0, 0.0, -1.0)).dot(D_hat) * D_hat
+    pole.normalize()
+
+    cos_a = max(-1.0, min(1.0, (l1 * l1 + d_c * d_c - l2 * l2) / max(2.0 * l1 * d_c, 1e-6)))
+    sin_a = math.sqrt(max(0.0, 1.0 - cos_a * cos_a))
+    E_w = S + l1 * (cos_a * D_hat + sin_a * pole)
+
+    u_dir = (mat3_inv @ (E_w - S)).normalized()
+    f_dir = (mat3_inv @ (T_c - E_w)).normalized()
+
+    pb_u.rotation_quaternion = _solve_bone_aim(pb_u, u_dir)
+    bpy.context.view_layer.update()
+    pb_f.rotation_quaternion = _solve_bone_aim(pb_f, f_dir)
+    bpy.context.view_layer.update()
+
+
+def _push_out_of_capsule(pt: Vector, a: Vector, b: Vector, radius: float, fwd_bias: Vector) -> Vector:
+    """Push world point `pt` cleanly outside line-segment capsule (a, b, radius) biased forward."""
+    ab = b - a
+    ab_len2 = ab.length_squared
+    t = max(0.0, min(1.0, (pt - a).dot(ab) / ab_len2)) if ab_len2 > 1e-6 else 0.0
+    closest = a + ab * t
+    diff = pt - closest
+    d = diff.length
+    if d < radius:
+        push_dir = diff.normalized() if d > 1e-4 else fwd_bias.normalized()
+        # Bias outward push forward so hands never snap behind Yami's back!
+        if push_dir.dot(fwd_bias) < 0.2:
+            push_dir = (push_dir + fwd_bias * 0.85).normalized()
+        return closest + push_dir * radius
+    return pt
+
+
+def _bake_two_handed_katana_and_collision_guard(
+    scene: bpy.types.Scene,
+    arm_obj: bpy.types.Object,
+    katana_objs: list[bpy.types.Object],
+    fr0: int,
+    fr1: int,
+) -> tuple[list[Vector], list[Vector]]:
+    """Bake collision-free 2-handed katana grip + world-space katana keyframes across [fr0, fr1].
+
+    Returns (body_hip_positions, katana_tip_positions) across all frames for collision-free bamboo placement.
+    """
+    kat_roots = _roots_of(katana_objs)
+    if not kat_roots:
+        return [], []
+    # Create clean world-space animated parent for the katana (zero weird bone-tail offset!)
+    kat_ctrl = bpy.data.objects.new("KatanaWorldCtrl", None)
+    scene.collection.objects.link(kat_ctrl)
+    kat_ctrl.rotation_mode = "QUATERNION"
+    for r in kat_roots:
+        r.parent = kat_ctrl
         r.matrix_parent_inverse = Matrix.Identity(4)
-        # Shift katana so grip (~0.20m up from pommel) sits in palm and blade extends forward (+Z in local)
-        r.location = Vector((0.0, 0.0, -0.22))
+        # Shift katana so socket_grip (Z=0.24m) sits at kat_ctrl origin; blade extends +Z (+1.04m)
+        r.location = Vector((0.0, 0.0, -0.24))
         r.rotation_euler = Euler((0.0, 0.0, 0.0), "XYZ")
-        r.scale = Vector((1.05, 1.05, 1.05))
+        r.scale = Vector((1.0, 1.0, 1.0))
+
+    needed = ("hips", "spine", "chest", "head", "upper_arm_r", "forearm_r", "hand_r", "upper_arm_l", "forearm_l", "hand_l")
+    if not all(b in arm_obj.pose.bones for b in needed):
+        return [], []
+
+    hip_pts: list[Vector] = []
+    tip_pts: list[Vector] = []
+    prev_blade_dir: Vector | None = None
+    prev_kat_q: Quaternion | None = None
+
+    for f in range(fr0, fr1 + 1):
+        scene.frame_set(f)
+        bpy.context.view_layer.update()
+        amw = arm_obj.matrix_world
+
+        p_hips = amw @ arm_obj.pose.bones["hips"].head
+        p_chest = amw @ arm_obj.pose.bones["chest"].head
+        p_chest_top = amw @ arm_obj.pose.bones["chest"].tail
+        p_head = amw @ arm_obj.pose.bones["head"].head
+        p_head_top = amw @ arm_obj.pose.bones["head"].tail
+        p_sh_r = amw @ arm_obj.pose.bones["upper_arm_r"].head
+        p_sh_l = amw @ arm_obj.pose.bones["upper_arm_l"].head
+
+        # Character's true horizontal forward & right vectors at frame f
+        right_v = (p_sh_r - p_sh_l)
+        right_v.z = 0.0
+        if right_v.length < 1e-4:
+            right_v = Vector((-1.0, 0.0, 0.0))
+        else:
+            right_v.normalize()
+        fwd_v = right_v.cross(Vector((0.0, 0.0, 1.0))).normalized()
+        # In Blender rest pose, sh_r is -X, sh_l is +X -> right_v = (-1,0,0), right x up = (0, 1, 0)? Wait: (-1,0,0)x(0,0,1) = (0,+1,0) which is BACK!
+        # Character rest faces -Y, so fwd = up x right = (0,0,1) x (-1,0,0) = (0, -1, 0)!
+        fwd_v = Vector((0.0, 0.0, 1.0)).cross(right_v).normalized()
+
+        # Raw right-hand & left-hand palm centers from base clip
+        p_hr_raw = amw @ arm_obj.pose.bones["hand_r"].tail
+        p_hl_raw = amw @ arm_obj.pose.bones["hand_l"].tail
+
+        # 1. Push right hand cleanly outside bulky torso (r=0.29m) & head (r=0.22m) capsules so arms NEVER clip chest/face!
+        p_hr = _push_out_of_capsule(p_hr_raw, p_hips, p_chest_top, radius=0.31, fwd_bias=fwd_v)
+        p_hr = _push_out_of_capsule(p_hr, p_head, p_head_top, radius=0.24, fwd_bias=fwd_v)
+        # Keep right hand comfortably in front of chest plane (at least +0.16m forward when low/mid)
+        rel_r = p_hr - p_chest
+        if rel_r.dot(fwd_v) < 0.14 and p_hr.z < p_head.z:
+            p_hr = p_hr + fwd_v * (0.14 - rel_r.dot(fwd_v))
+
+        # 2. Solve right arm 2-bone IK with outward-downward elbow pole (eliminates shoulder/bicep chest clipping!)
+        el_pole_r = (right_v * 0.85 - fwd_v * 0.25 + Vector((0.0, 0.0, -0.55))).normalized()
+        _solve_two_bone_arm_ik(arm_obj, "upper_arm_r", "forearm_r", "hand_r", p_hr, el_pole_r)
+        # Re-read exact achieved right palm center
+        p_palm_r = amw @ arm_obj.pose.bones["hand_r"].tail
+        p_elbow_r = amw @ arm_obj.pose.bones["forearm_r"].head
+
+        # 3. Compute natural physical katana blade direction (+Z of katana = pommel -> grip -> tip):
+        #    Aim cleanly forward & slightly upward/outward from forearm + chest facing, blended smoothly!
+        fore_dir = (p_palm_r - p_elbow_r)
+        fore_dir = fore_dir.normalized() if fore_dir.length > 1e-4 else fwd_v
+        # Raise blade naturally when hands are overhead (chamber), sweep forward-downward during strike!
+        hand_elev = (p_palm_r.z - p_chest.z)
+        if hand_elev > 0.25:
+            # High overhead chamber: blade angled upward & forward-back like samurai jodan-no-kamae
+            raw_blade = (fwd_v * 0.65 + Vector((0.0, 0.0, 0.76)) - right_v * 0.12).normalized()
+        else:
+            # Mid/low guard or slash: blade extends forward along forearm + forward bias, NEVER into ground or body!
+            raw_blade = (fore_dir * 0.55 + fwd_v * 0.75 + Vector((0.0, 0.0, max(-0.18, hand_elev * 0.6)))).normalized()
+        # Prevent blade from ever pointing backward into torso
+        if raw_blade.dot(fwd_v) < 0.25:
+            raw_blade = (raw_blade + fwd_v * 0.75).normalized()
+        if prev_blade_dir is not None:
+            blade_dir = (prev_blade_dir * 0.55 + raw_blade * 0.45).normalized()
+        else:
+            blade_dir = raw_blade
+        prev_blade_dir = blade_dir.copy()
+
+        # 4. Construct orthonormal katana frame: +Z = blade_dir, +Y = cutting edge (aligned toward forward-down)
+        z_ax = blade_dir
+        edge_hint = (fwd_v * 0.5 + Vector((0.0, 0.0, -0.85))).normalized()
+        x_ax = edge_hint.cross(z_ax)
+        if x_ax.length < 1e-4:
+            x_ax = right_v
+        x_ax.normalize()
+        y_ax = z_ax.cross(x_ax).normalized()
+        kat_mat3 = Matrix((
+            (x_ax.x, y_ax.x, z_ax.x),
+            (x_ax.y, y_ax.y, z_ax.y),
+            (x_ax.z, y_ax.z, z_ax.z),
+        ))
+        kat_q = kat_mat3.to_quaternion().normalized()
+        if prev_kat_q is not None and kat_q.dot(prev_kat_q) < 0.0:
+            kat_q = -kat_q
+        prev_kat_q = kat_q.copy()
+
+        kat_ctrl.location = p_palm_r
+        kat_ctrl.rotation_quaternion = kat_q
+        kat_ctrl.keyframe_insert(data_path="location", frame=f)
+        kat_ctrl.keyframe_insert(data_path="rotation_quaternion", frame=f)
+
+        # 5. Pin LEFT HAND (`hand_l`) onto katana's lower hilt (16cm below right hand along -blade_dir)!
+        p_grip_2 = p_palm_r - blade_dir * 0.16
+        # Guard left grip against torso capsule too
+        p_grip_2 = _push_out_of_capsule(p_grip_2, p_hips, p_chest_top, radius=0.28, fwd_bias=fwd_v)
+        el_pole_l = (-right_v * 0.85 - fwd_v * 0.25 + Vector((0.0, 0.0, -0.55))).normalized()
+        _solve_two_bone_arm_ik(arm_obj, "upper_arm_l", "forearm_l", "hand_l", p_grip_2, el_pole_l)
+
+        # Keyframe both solved arm chains so Blender plays them cleanly during render
+        for bn in ("upper_arm_r", "forearm_r", "upper_arm_l", "forearm_l"):
+            arm_obj.pose.bones[bn].keyframe_insert(data_path="rotation_quaternion", frame=f)
+
+        hip_pts.append(p_hips.copy())
+        tip_pts.append((p_palm_r + blade_dir * 1.04).copy())
+
+    return hip_pts, tip_pts
 
 
 def _compose_strip_and_gif(
@@ -182,7 +378,7 @@ def _compose_strip_and_gif(
 
 
 def _blender_main() -> int:
-    parser = argparse.ArgumentParser(description="Render locked-camera BEFORE/AFTER Yami dojo slash scene.")
+    parser = argparse.ArgumentParser(description="Render locked-camera BEFORE/AFTER Yami dojo slash scene with 2H Katana IK.")
     parser.add_argument("--yami-clip", type=Path, required=True)
     parser.add_argument("--katana", type=Path, default=Path("assets/yami-katana/03_normalize/normalized.glb"))
     parser.add_argument("--bamboo", type=Path, default=Path("assets/samurai-bamboo-stand/03_normalize/normalized.glb"))
@@ -203,20 +399,17 @@ def _blender_main() -> int:
     scene.render.fps_base = 1.0
     _setup_lighting_and_world(scene)
 
-    # 1. Import Dojo Courtyard backdrop
     if args.dojo.is_file():
         dojo_objs = _import_glb_group(args.dojo, "Dojo")
         for r in _roots_of(dojo_objs):
             r.location = Vector((0.0, 0.0, 0.0))
 
-    # 2. Import Animated Yami Clip
     yami_objs = _import_glb_group(args.yami_clip, "Yami")
     arm_obj = next((o for o in yami_objs if o.type == "ARMATURE"), None)
     if arm_obj is None:
         print("fail: yami clip has no armature", file=sys.stderr)
         return 1
 
-    # Activate clip action cleanly
     act = bpy.data.actions[0] if bpy.data.actions else None
     if act is not None:
         ad = arm_obj.animation_data_create()
@@ -231,37 +424,29 @@ def _blender_main() -> int:
     else:
         fr0, fr1 = 0, 100
 
-    # 3. Attach Katana to hand_r
+    kat_objs: list[bpy.types.Object] = []
     if args.katana.is_file():
         kat_objs = _import_glb_group(args.katana, "Katana")
-        _attach_katana_to_hand(arm_obj, kat_objs)
 
-    # 4. Sample Yami's full forward trajectory so bamboo stand sits in katana reach without body clipping
-    hips_pb = arm_obj.pose.bones.get("hips") or arm_obj.pose.bones[0]
-    scene.frame_set(fr0)
-    bpy.context.view_layer.update()
-    start_pos = (arm_obj.matrix_world @ hips_pb.head).copy()
-    mid_f = int(round(fr0 + 0.56 * (fr1 - fr0)))
-    scene.frame_set(mid_f)
-    bpy.context.view_layer.update()
-    mid_pos = (arm_obj.matrix_world @ hips_pb.head).copy()
-    scene.frame_set(fr1)
-    bpy.context.view_layer.update()
-    end_pos = (arm_obj.matrix_world @ hips_pb.head).copy()
+    # Bake 2-handed katana grip IK + torso/head self-collision push-out across every frame!
+    hip_pts, tip_pts = _bake_two_handed_katana_and_collision_guard(scene, arm_obj, kat_objs, fr0, fr1)
 
-    fwd_v = Vector((mid_pos.x - start_pos.x, mid_pos.y - start_pos.y, 0.0))
-    if fwd_v.length < 0.15:
+    start_pos = hip_pts[0] if hip_pts else Vector((0.0, 0.0, 0.98))
+    end_pos = hip_pts[-1] if hip_pts else Vector((0.0, -1.0, 0.98))
+    fwd_v = Vector((end_pos.x - start_pos.x, end_pos.y - start_pos.y, 0.0))
+    if fwd_v.length < 0.25:
         fwd_v = Vector((0.0, -1.0, 0.0))
     else:
         fwd_v.normalize()
-    # Measure furthest hip projection along fwd_v so Yami never walks through the bamboo stand
-    max_proj = max(
-        (mid_pos - start_pos).dot(fwd_v),
-        (end_pos - start_pos).dot(fwd_v),
-    )
+
+    # Place bamboo stand strictly BEYOND Yami's maximum body hip reach (+1.15m) so body NEVER clips stand,
+    # while staying right inside the 1.28m katana blade's cutting arc!
+    max_hip_proj = max(((p - start_pos).dot(fwd_v) for p in hip_pts), default=0.0)
+    mean_lat = sum((p - start_pos).dot(Vector((-fwd_v.y, fwd_v.x, 0.0))) for p in hip_pts) / max(1, len(hip_pts))
+    side_v = Vector((-fwd_v.y, fwd_v.x, 0.0)).normalized()
     bamboo_pos = Vector((
-        start_pos.x + fwd_v.x * (max_proj + 0.92),
-        start_pos.y + fwd_v.y * (max_proj + 0.92),
+        start_pos.x + fwd_v.x * (max_hip_proj + 1.42) + side_v.x * mean_lat,
+        start_pos.y + fwd_v.y * (max_hip_proj + 1.42) + side_v.y * mean_lat,
         0.0,
     ))
 
@@ -270,10 +455,9 @@ def _blender_main() -> int:
         for r in _roots_of(bam_objs):
             r.location = bamboo_pos
 
-    # 5. Locked Hero 3/4 Samurai Camera framing Yami's full body (head to boots) + bamboo stand
-    cam_center = Vector(((start_pos.x + bamboo_pos.x) * 0.5, (start_pos.y + bamboo_pos.y) * 0.5, 0.92))
-    side_v = Vector((-fwd_v.y, fwd_v.x, 0.0)).normalized()
-    cam_loc = cam_center + side_v * 3.85 - fwd_v * 1.65 + Vector((0.0, 0.0, 0.95))
+    # Locked Hero 3/4 Samurai Camera framing Yami + full katana arc + bamboo stand
+    cam_center = Vector(((start_pos.x + bamboo_pos.x) * 0.5, (start_pos.y + bamboo_pos.y) * 0.5, 0.95))
+    cam_loc = cam_center + side_v * 4.10 - fwd_v * 1.55 + Vector((0.0, 0.0, 0.95))
     cam_target = bpy.data.objects.new("SceneCamTarget", None)
     cam_target.location = cam_center
     scene.collection.objects.link(cam_target)
@@ -294,7 +478,6 @@ def _blender_main() -> int:
 
     with tempfile.TemporaryDirectory(prefix="af_res_scene_") as tmp_s:
         tmp = Path(tmp_s)
-        # Render 6-panel keyframe strip if requested
         strip_items: list[tuple[Path, str]] = []
         if args.sheet_out is not None:
             scene.render.resolution_x = 512
@@ -310,7 +493,6 @@ def _blender_main() -> int:
                 t_sec = (f_val - fr0) / 30.0
                 strip_items.append((out_p, f"t={t_sec:.2f}s ({int(round(frac * 100))}%)"))
 
-        # Render video frames for GIF and/or MP4
         gif_dir = None
         if args.gif_out is not None or args.mp4_out is not None:
             gif_dir = tmp / "gif"
@@ -326,7 +508,6 @@ def _blender_main() -> int:
                 scene.render.filepath = str(gif_dir / f"frame_{gi:04d}.png")
                 bpy.ops.render.render(write_still=True)
 
-        # Composite via repo venv Python (has Pillow)
         py_bin = Path(__file__).resolve().parents[2] / ".venv" / "bin" / "python"
         payload = {
             "strip": [[str(p), l] for p, l in strip_items],
