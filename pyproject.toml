@@ -1,7 +1,7 @@
 [project]
-name = "asset-factory"
+name = "meshfactory"
 version = "0.1.0"
-description = "Standalone local ICM asset factory for C++ and Raylib games"
+description = "Eval-driven local ICM 3D game-asset pipeline for Blender 5.3 and Raylib"
 requires-python = ">=3.12"
 dependencies = [
     "pillow>=10.0",

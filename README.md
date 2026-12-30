@@ -1,12 +1,12 @@
-# PolyForge
+# MeshFactory
 
 **Eval-driven local 3D game-asset pipeline** that builds, rigs, validates, and exports engine-ready `.glb` characters, props, and modular environments (plus 2D `.png` assets and `manifest.json`) in **Blender 5.3** — with zero cloud GPU bills and zero broken exports.
 
-### Why use PolyForge?
-Use PolyForge when you want **cohesive, game-ready stylized 3D assets** (for Raylib, Godot, Bevy, or custom C/C++ engines) instead of raw, unrigged AI meshes that clip, float, or break in-engine:
+### Why use MeshFactory?
+Use MeshFactory when you want **cohesive, game-ready stylized 3D assets** (for Raylib, Godot, Bevy, or custom C/C++ engines) instead of raw, unrigged AI meshes that clip, float, or break in-engine:
 - **Verified before export:** Every asset must pass deterministic geometry, manifold, PBR, rig, stress-pose clipping, and perceptual likeness checks **plus** an isolated binary Vision Judge.
 - **Self-correcting send-back loop:** Failed checks write structured JSON feedback (`feedback_loop.json` + `kitchen_ticket.json`) straight back to the stage that owns the root cause (`01_brief`, `02_generate`, or `03_normalize`) so it fixes the asset and re-runs cleanly.
-- **Runs 100% locally:** Built for stylized `mid-poly` / `low-poly` PBR in local Blender 5.3 (`0` cloud credits required), with an optional Colab lane (`Hunyuan3D-2.1`) for `high-poly` sculpts.
+- **Runs 100% locally:** Built for stylized `mid-poly` / `low-poly` PBR in local Blender 5.3 (`0` cloud credits required), with an experimental Colab lane (`Hunyuan3D-2.1`) for `high-poly` sculpts.
 
 ---
 
@@ -38,8 +38,8 @@ All three assets below were generated locally (`0` cloud GPU credits) from `01_b
 Requires **Python 3.12+**, [`uv`](https://docs.astral.sh/uv/), and **Blender 5.3+** on `PATH`.
 
 ```bash
-git clone https://github.com/ItsChoudhry/polyforge.git
-cd polyforge
+git clone https://github.com/ItsChoudhry/meshfactory.git
+cd meshfactory
 uv sync
 uv run pytest -v
 ```
@@ -82,7 +82,7 @@ python3 -I _tools/links.py && python3 -I _tools/check_context_budget.py
 
 ## How the Pipeline Works
 
-PolyForge is organized with **Interpretable Context Methodology (ICM)**: every stage has a tight `CONTEXT.md` contract, explicit disk artifacts, and a hard verification gate (`check.md`).
+MeshFactory is organized with **Interpretable Context Methodology (ICM)**: every stage has a tight `CONTEXT.md` contract, explicit disk artifacts, and a hard verification gate (`check.md`).
 
 ```text
 01_brief ──► 02_generate ──► 03_normalize ──► 04_eval ──► 05_export
@@ -98,7 +98,7 @@ PolyForge is organized with **Interpretable Context Methodology (ICM)**: every s
 | Profile | Tier | Default Lane | Char / Env / Obj Budgets | Best For |
 | :--- | :--- | :--- | :--- | :--- |
 | [**`mid-poly.toml`**](_shared/profiles/mid-poly.toml) *(North Star)* | `mid-poly-stylized` | `local-bpy` | `8.5k` / `8k` / `4k` tris, `1024px` POT | Chunky stylized PBR diorama games (*Fat Goblins* style), `0.5m` grid snap |
-| [`high-poly.toml`](_shared/profiles/high-poly.toml) | `high-poly-hero` | `colab-gen3d` (char/obj), `local-bpy` (env) | `35k` / `20k` / `12k` tris, `2048px` POT | Hero neural sculpts (`Hunyuan3D-2.1`) + strict RLVR gates |
+| [`high-poly.toml`](_shared/profiles/high-poly.toml) *(experimental)* | `high-poly-hero` | `colab-gen3d` (char/obj), `local-bpy` (env) | `35k` / `20k` / `12k` tris, `2048px` POT | Experimental Colab `Hunyuan3D-2.1` neural sculpt lane (capacity & seam sensitive) |
 | [`modular-prop.toml`](_shared/profiles/modular-prop.toml) | `modular-prop` | `local-bpy` | `8k` / `6k` / `3k` tris, `1024px` POT | `0.25m` snapped kits, `2%` scale tolerance, `snap_*` ports |
 | [`default-lowpoly.toml`](_shared/profiles/default-lowpoly.toml) | `stylized-lowpoly` | `local-bpy` | `5k` / `3k` / `1.5k` tris, `512–1024px` POT | Lightweight stylized Raylib assets |
 | [`raylib-retro.toml`](_shared/profiles/raylib-retro.toml) | `retro-lowpoly` | `local-bpy` | `1.8k` / `1.2k` / `600` tris, `128–256px` POT | PS1/retro silhouettes |
@@ -107,7 +107,7 @@ PolyForge is organized with **Interpretable Context Methodology (ICM)**: every s
 
 ## Research & How It Works Under the Hood
 
-PolyForge's verification stack combines verifiable geometry/rigging checks inspired by recent 3D/rigging RLVR papers with hard lessons learned from real asset failures:
+MeshFactory's verification stack combines verifiable geometry/rigging checks inspired by recent 3D/rigging RLVR papers with hard lessons learned from real asset failures:
 
 ### Verifiable Oracles (`_tools/rlvr_rewards.py` & `_tools/visual_likeness.py`)
 1. **Static Geometric Precision Oracle** (`validate_3d.py --strict-rlvr`):
@@ -148,3 +148,9 @@ Every failure emits `04_eval/feedback_loop.json` (schema v1.2.0) and dispatches 
 | `tests/` | Automated pytest suite for validators, schemas, routing, and RLVR oracles |
 | `abandoned-animation-pipeline/` | Archived animation/motion/GRPO pipeline *(out of scope)* |
 | `references/`, `assets/`, `packs/`, `exports/` | Working directories & verified deliverables *(gitignored)* |
+
+---
+
+## License
+
+Released under the [MIT License](LICENSE).
