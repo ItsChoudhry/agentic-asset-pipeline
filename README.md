@@ -1,3 +1,5 @@
+![agentic-asset-pipeline — robots assembling and verifying 3D game assets into a GAME build](docs/media/banner.jpg)
+
 # agentic-asset-pipeline `v0.1.0` *(Alpha)*
 
 > [!WARNING]
