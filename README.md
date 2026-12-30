@@ -1,4 +1,7 @@
-# agentic-asset-pipeline
+# agentic-asset-pipeline `v0.1.0` *(Alpha)*
+
+> [!WARNING]
+> **Alpha Software (`v0.1.0`):** Expect rough edges, ongoing repo cleanup, and breaking CLI/schema changes before `v1.0.0`. The local Blender 5.3 **`mid-poly`** and **`low-poly`** static 3D pipelines + eval loop are working well, while the Colab **`high-poly`** neural lane is still experimental and the old animation pipeline is deprecated/archived.
 
 **An autonomous, eval-gated local 3D & 2D game-asset pipeline** that turns prompts and reference images into verified, rigged, engine-ready `.glb` characters, props, and modular environments (plus 2D `.png` assets and `manifest.json`) in **Blender 5.3** — automatically catching and fixing geometry, rigging, and visual defects before export.
 
@@ -148,6 +151,23 @@ Every failure emits `04_eval/feedback_loop.json` (schema v1.2.0) and dispatches 
 | `tests/` | Automated pytest suite for validators, schemas, routing, and RLVR oracles |
 | `abandoned-animation-pipeline/` | Archived animation/motion/GRPO pipeline *(out of scope)* |
 | `references/`, `assets/`, `packs/`, `exports/` | Working directories & verified deliverables *(gitignored)* |
+
+---
+
+## TODO & Cleanup Roadmap
+
+### Repo Cleanup & Hygiene
+- [ ] Scrub remaining legacy `asset_factory` / `Asset Factory` names across internal `CONTEXT.md` files, tool docstrings, and stale `PLAN.md`.
+- [ ] Strip leftover animation/scene code paths from active tools (`validate_3d.py`, `rlvr_rewards.py`, `eval_gate.py`) and remove the legacy `scenes/` folder.
+- [ ] Clean up Blender 5.3 deprecation warnings (`Material.use_nodes`) for Blender 6.0 compatibility.
+- [ ] Add GitHub Actions CI running `_tools/links.py`, `_tools/check_context_budget.py`, and pure-Python `pytest` on every push.
+
+### Pipeline & Eval Roadmap (`v0.2.0+`)
+- [ ] Enforce per-axis aspect-ratio bounds in `MESH_SCALE_MATCH` when `target_dimensions_m` is declared (catching overly wide/flat silhouettes deterministically).
+- [ ] Enforce automatic logging on every single eval attempt in `04_eval/history.jsonl` and `04_eval/feedback_history.jsonl` with per-rule diffs.
+- [ ] Stabilize or decouple the experimental `high-poly` Colab (`Hunyuan3D-2.1`) lane — better neck-seam repair, delighted face textures, and automatic GPU fallback on `503`.
+- [ ] Add deterministic LOD generation (`LOD0` / `LOD1` / `LOD2`) exported into `manifest.json -> extensions.lods`.
+- [ ] Add `pipelines/audio/` for verified Raylib-ready `.wav`/`.ogg` SFX and ambience.
 
 ---
 
