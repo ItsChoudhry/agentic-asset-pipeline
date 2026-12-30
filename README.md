@@ -105,19 +105,20 @@ To address statistical rigor, OOD forgetting, $\beta_{\text{KL}}$ sensitivity, m
 
 ![4-Way GRPO+LoRA Ablation Pareto & Generalization](docs/media/rlvr_ablation_pareto.png)
 
-### 4. Visual BEFORE vs. AFTER Dojo Scene (Identical Locked Camera)
+### 4. Honest Visual Reality Check (Why Passing Metrics != Good Assets)
 
-| BEFORE: Base `MoMask` (Pre-RLVR) + 2-Bone Soft-IK | AFTER: GRPO+LoRA (30-Step Pareto) + 2-Bone Soft-IK |
-| :---: | :---: |
-| ![BEFORE Scene GIF](docs/media/scene_before.gif) | ![AFTER Scene GIF](docs/media/scene_after.gif) |
+> [!WARNING]
+> **Negative Visual Result — Reported At Face Value:**
+> Despite moving scalar physics metrics in the right direction (`v_slip: -15% to -77%`, `p98_jerk: -13% to -62%`) and passing `36/36` rig checks and `46/46` animated glTF checks, **the neural/RLVR pipeline did NOT yet produce a visually usable character or sword-slash animation**:
+> - **Animation failure:** `MoMask` (trained on HumanML3D everyday motions) generated weak forward-thrust/guard poses rather than a clean diagonal sword slash that actually cuts the bamboo. Under physics-only GRPO, it compressed swing amplitude (`hand_span: 2.47 m → 0.52 m`), and retargeting thin-SMPL motions onto a muscular anime mesh caused severe **arm, torso, and weapon clipping**.
+> - **Character likeness failure:** Even though our v2 modular `Hunyuan3D-2.1` character passed `36/36` automated mesh/texture/rig checks (`4.98×` face UV ratio, `gated_reward = 0.970`), **the face texture is still visibly distorted/unclean, the neck seam is rough, and the hands are blocky**.
+> - **Takeaway:** Verifiable geometric/physics RLVR rewards (`R_vk`, `R_vj`, `R_sc`, `R_mo`, `v_slip`, `p98_jerk`) are **necessary but not sufficient** — an asset can clear every deterministic metric and improve GRPO reward curves while still looking broken visually.
 
-![BEFORE vs AFTER Keyframe Strip](docs/media/before_vs_after_scene.jpg)
-
-### Key Research Takeaways (Including Honest Failure Modes)
+### Key Research Takeaways
 
 1. **Binary-Gated GRPO Zero-Gradient Plateau:** All 3 raw base `MoMask` seeds failed the `180 m/s³` jerk gate (`gated_reward = 0.0`, `std = 0` → `grpo_advantage = 0.0`). Training required a continuous soft-curriculum physics reward plus a hard-pass bonus so early rollouts carried useful gradients.
-2. **Physics-vs-Semantic Tradeoff & Zero OOD Forgetting:** On 25 unseen combat prompts, `phys_only_kl002` achieved the largest broad physics gain (`-15%` skating, `-13%` jerk) with **no OOD degradation on 25 general locomotion prompts** (`lat_cos = 0.975`, `v_slip: 0.194 → 0.186`), while dropping combat latent similarity to `0.818`. Adding our reference-anchored semantic/kinetic fidelity reward (`phys_sem_kl005`) restored combat `lat_cos` to `0.892` and preserved full `2.64 m` sword arcs (`46/46 PASS` post-IK), while $\beta_{\text{KL}}=0.20$ over-regularized the policy back to base.
-3. **Inter-Seed Variance & The Frozen 20fps VQ-VAE Ceiling:** Comparing two independent training seeds (`s42` vs `s2025` at 60 steps) revealed real jerk variance (`703.5` vs `819.7 m/s³`) from single-step random-mask ELBO log-probs, and raw 20fps discrete VQ tokens rarely clear `180 m/s³` (`hard_pass = 2–4%` across 50 prompts). Pairing **RLVR** (to improve macro footwork/contact priors) with **deterministic 30fps Catmull-Rom cubic + $C^\infty$ 2-bone Soft-IK retargeting** (`_tools/blender/retarget_motion.py`) consistently clears **`46/46` Raylib checks** (`34–120 m/s³` jerk, `0.00–0.22 m/s` skating).
+2. **Physics-vs-Semantic Tradeoff & Zero OOD Forgetting:** On 25 unseen combat prompts, `phys_only_kl002` achieved the largest broad physics gain (`-15%` skating, `-13%` jerk) with **no OOD degradation on 25 general locomotion prompts** (`lat_cos = 0.975`), while dropping combat latent similarity to `0.818`. Adding a reference-anchored semantic/kinetic reward (`phys_sem_kl005`) restored combat `lat_cos` to `0.892`, while $\beta_{\text{KL}}=0.20$ over-regularized back to base.
+3. **Why Current Evals Missed Visual Failure (Next Oracle Upgrades):** Our deterministic suite had **no dense 3D self-collision (mesh-vs-mesh penetration) check**, **no 2D/3D facial-likeness (`DINOv2`/`ArcFace`) gate**, and **no task-level choreography check** (did the blade actually intersect the bamboo target cleanly?). Additionally, multi-seed GRPO showed real jerk variance (`703.5` vs `819.7 m/s³`) from single-step random-mask ELBO log-probs, and the frozen 20fps VQ-VAE puts a hard floor on raw neural smoothness (`hard_pass = 2–4%`).
 
 ---
 
