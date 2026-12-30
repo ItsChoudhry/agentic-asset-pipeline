@@ -112,7 +112,9 @@ To address statistical rigor, OOD forgetting, $\beta_{\text{KL}}$ sensitivity, m
 > Despite moving scalar physics metrics in the right direction (`v_slip: -15% to -77%`, `p98_jerk: -13% to -62%`) and passing `36/36` rig checks and `46/46` animated glTF checks, **the neural/RLVR pipeline did NOT yet produce a visually usable character or sword-slash animation**:
 > - **Animation failure:** `MoMask` (trained on HumanML3D everyday motions) generated weak forward-thrust/guard poses rather than a clean diagonal sword slash that actually cuts the bamboo. Under physics-only GRPO, it compressed swing amplitude (`hand_span: 2.47 m → 0.52 m`), and retargeting thin-SMPL motions onto a muscular anime mesh caused severe **arm, torso, and weapon clipping**.
 > - **Character likeness failure:** Even though our v2 modular `Hunyuan3D-2.1` character passed `36/36` automated mesh/texture/rig checks (`4.98×` face UV ratio, `gated_reward = 0.970`), **the face texture is still visibly distorted/unclean, the neck seam is rough, and the hands are blocky**.
-> - **Takeaway:** Verifiable geometric/physics RLVR rewards (`R_vk`, `R_vj`, `R_sc`, `R_mo`, `v_slip`, `p98_jerk`) are **necessary but not sufficient** — an asset can clear every deterministic metric and improve GRPO reward curves while still looking broken visually.
+> - **Takeaway:** Verifiable geometric/physics RLVR rewards (`R_vk`, `R_vj`, `R_sc`, `R_mo`, `v_slip`, `p98_jerk`) are **necessary but not sufficient** — an asset can clear every deterministic metric and improve GRPO reward curves while still looking broken visually compared to hand-authored choreography and target references.
+
+![Honest Visual Reality Check: Reference vs Choreo vs Neural RLVR](docs/media/honest_visual_comparison.jpg)
 
 ### Key Research Takeaways
 
