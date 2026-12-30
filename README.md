@@ -1,9 +1,9 @@
-# MeshFactory
+# agentic-asset-pipeline
 
-**Eval-driven local 3D game-asset pipeline** that builds, rigs, validates, and exports engine-ready `.glb` characters, props, and modular environments (plus 2D `.png` assets and `manifest.json`) in **Blender 5.3** — with zero cloud GPU bills and zero broken exports.
+**An autonomous, eval-gated local 3D & 2D game-asset pipeline** that turns prompts and reference images into verified, rigged, engine-ready `.glb` characters, props, and modular environments (plus 2D `.png` assets and `manifest.json`) in **Blender 5.3** — automatically catching and fixing geometry, rigging, and visual defects before export.
 
-### Why use MeshFactory?
-Use MeshFactory when you want **cohesive, game-ready stylized 3D assets** (for Raylib, Godot, Bevy, or custom C/C++ engines) instead of raw, unrigged AI meshes that clip, float, or break in-engine:
+### Why use agentic-asset-pipeline?
+Use this pipeline when you want **cohesive, game-ready stylized assets** (for Raylib, Godot, Bevy, or custom C/C++ engines) instead of raw, unrigged AI meshes that clip, float, or break in-engine:
 - **Verified before export:** Every asset must pass deterministic geometry, manifold, PBR, rig, stress-pose clipping, and perceptual likeness checks **plus** an isolated binary Vision Judge.
 - **Self-correcting send-back loop:** Failed checks write structured JSON feedback (`feedback_loop.json` + `kitchen_ticket.json`) straight back to the stage that owns the root cause (`01_brief`, `02_generate`, or `03_normalize`) so it fixes the asset and re-runs cleanly.
 - **Runs 100% locally:** Built for stylized `mid-poly` / `low-poly` PBR in local Blender 5.3 (`0` cloud credits required), with an experimental Colab lane (`Hunyuan3D-2.1`) for `high-poly` sculpts.
@@ -38,8 +38,8 @@ All three assets below were generated locally (`0` cloud GPU credits) from `01_b
 Requires **Python 3.12+**, [`uv`](https://docs.astral.sh/uv/), and **Blender 5.3+** on `PATH`.
 
 ```bash
-git clone https://github.com/ItsChoudhry/meshfactory.git
-cd meshfactory
+git clone https://github.com/ItsChoudhry/agentic-asset-pipeline.git
+cd agentic-asset-pipeline
 uv sync
 uv run pytest -v
 ```
@@ -82,7 +82,7 @@ python3 -I _tools/links.py && python3 -I _tools/check_context_budget.py
 
 ## How the Pipeline Works
 
-MeshFactory is organized with **Interpretable Context Methodology (ICM)**: every stage has a tight `CONTEXT.md` contract, explicit disk artifacts, and a hard verification gate (`check.md`).
+This pipeline is organized with **Interpretable Context Methodology (ICM)**: every stage has a tight `CONTEXT.md` contract, explicit disk artifacts, and a hard verification gate (`check.md`).
 
 ```text
 01_brief ──► 02_generate ──► 03_normalize ──► 04_eval ──► 05_export
@@ -107,7 +107,7 @@ MeshFactory is organized with **Interpretable Context Methodology (ICM)**: every
 
 ## Research & How It Works Under the Hood
 
-MeshFactory's verification stack combines verifiable geometry/rigging checks inspired by recent 3D/rigging RLVR papers with hard lessons learned from real asset failures:
+The verification stack combines verifiable geometry/rigging checks inspired by recent 3D/rigging RLVR papers with hard lessons learned from real asset failures:
 
 ### Verifiable Oracles (`_tools/rlvr_rewards.py` & `_tools/visual_likeness.py`)
 1. **Static Geometric Precision Oracle** (`validate_3d.py --strict-rlvr`):
