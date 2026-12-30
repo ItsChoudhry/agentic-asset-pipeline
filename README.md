@@ -158,7 +158,7 @@ Every failure emits `04_eval/feedback_loop.json` (schema v1.2.0) and dispatches 
 
 ---
 
-## Roadmap (`v0.2.0+`)
+## TODO
 
 - [ ] Enforce per-axis aspect-ratio bounds in `MESH_SCALE_MATCH` when `target_dimensions_m` is declared (catching overly wide/flat silhouettes deterministically).
 - [ ] Enforce automatic logging on every single eval attempt in `04_eval/history.jsonl` and `04_eval/feedback_history.jsonl` with per-rule diffs.
