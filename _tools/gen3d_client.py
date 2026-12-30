@@ -617,6 +617,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--paint-views", type=int, default=6, help="PBR multi-view count (default: 6)")
     parser.add_argument("--paint-resolution", type=int, default=512, help="PBR multi-view render resolution (default: 512)")
     parser.add_argument("--reuse-shape", action="store_true", help="Reuse existing remote sculpted shape mesh on warm VM")
+    parser.add_argument("--feedback-json", type=Path, default=None, help="Optional 04_eval/feedback_loop.json consumed as prompt & generation modifiers")
+    parser.add_argument("--profile", type=str, default=None, help="Optional profile name (e.g. high-poly, modular-prop) for feedback prompt modifiers")
+    parser.add_argument("--category", type=str, default=None, help="Optional asset category (character, environment, object, prop)")
+    parser.add_argument("--base-prompt", type=str, default="", help="Optional base prompt text combined with feedback_loop.json modifiers")
     parser.add_argument("--timeout", type=float, default=600.0, help="HTTP request timeout seconds (http mode, default: 600)")
     args = parser.parse_args(argv)
 
@@ -659,6 +663,34 @@ def main(argv: list[str] | None = None) -> int:
     else:
         if args.image is None or args.out is None:
             parser.error("Provide --image and --out, or --batch <manifest.json> (or --check / --teardown / --save-config)")
+        eff_face_count = args.face_count
+        eff_octree_res = args.octree_resolution
+        applied_feedback: dict[str, Any] | None = None
+        fb_path = args.feedback_json
+        if fb_path is None:
+            auto_fb = args.out.parent.parent / "04_eval" / "feedback_loop.json"
+            if auto_fb.is_file():
+                fb_path = auto_fb
+        if fb_path is not None and fb_path.is_file():
+            sys.path.insert(0, str(Path(__file__).resolve().parent))
+            import eval_feedback  # noqa: E402
+
+            applied_feedback = eval_feedback.consume_feedback_for_prompt(
+                args.base_prompt,
+                fb_path,
+                profile_name=args.profile,
+                category=args.category,
+                root=REPO_ROOT,
+            )
+            ov = applied_feedback.get("generation_overrides") or {}
+            if ov.get("octree_resolution") is not None:
+                eff_octree_res = max(int(eff_octree_res), int(ov["octree_resolution"]))
+            if ov.get("face_count") is not None and args.face_count == 32000:
+                eff_face_count = int(ov["face_count"])
+            args.out.parent.mkdir(parents=True, exist_ok=True)
+            (args.out.parent / "applied_feedback.json").write_text(
+                json.dumps(applied_feedback, indent=2) + "\n", encoding="utf-8"
+            )
         jobs = [
             {
                 "id": args.out.parent.parent.name or "asset",
@@ -667,14 +699,15 @@ def main(argv: list[str] | None = None) -> int:
                 "texture": not args.no_texture,
                 "remove_background": not args.keep_background,
                 "pad_square": not args.no_pad_square,
-                "face_count": args.face_count,
-                "octree_resolution": args.octree_resolution,
+                "face_count": eff_face_count,
+                "octree_resolution": eff_octree_res,
                 "num_inference_steps": args.steps,
                 "guidance_scale": args.guidance,
                 "seed": args.seed,
                 "max_num_view": args.paint_views,
                 "paint_resolution": args.paint_resolution,
                 "reuse_shape": args.reuse_shape,
+                "applied_feedback": applied_feedback,
             }
         ]
 

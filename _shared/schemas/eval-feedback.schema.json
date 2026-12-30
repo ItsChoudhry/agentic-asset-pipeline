@@ -1,0 +1,105 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://asset-factory.local/schemas/eval-feedback.schema.json",
+  "title": "Asset Factory Eval Feedback Loop Payload",
+  "description": "Structured JSON feedback emitted on evaluation passes/failures and programmatically consumed as prompt and parameter modifiers on subsequent 3D generation passes.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "asset_id",
+    "category",
+    "profile",
+    "attempt",
+    "timestamp",
+    "passed",
+    "route_on_fail",
+    "failed_rules",
+    "prompt_modifiers",
+    "generation_overrides"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "1.0.0"
+    },
+    "asset_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "category": {
+      "type": "string",
+      "enum": ["character", "environment", "object", "prop", "sprite", "tile", "ui"]
+    },
+    "profile": {
+      "type": "string",
+      "minLength": 1
+    },
+    "attempt": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "timestamp": {
+      "type": "string",
+      "minLength": 1
+    },
+    "passed": {
+      "type": "boolean"
+    },
+    "route_on_fail": {
+      "type": "string"
+    },
+    "failed_rules": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["rule_id", "source", "severity", "message"],
+        "properties": {
+          "rule_id": { "type": "string" },
+          "source": { "type": "string", "enum": ["deterministic", "visual"] },
+          "severity": { "type": "string", "enum": ["hard", "warning"] },
+          "message": { "type": "string" },
+          "actual": {},
+          "limit": {}
+        }
+      }
+    },
+    "prompt_modifiers": {
+      "type": "object",
+      "required": [
+        "positive_additions",
+        "negative_additions",
+        "geometry_repair_actions",
+        "compiled_prompt"
+      ],
+      "properties": {
+        "positive_additions": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "negative_additions": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "geometry_repair_actions": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "compiled_prompt": {
+          "type": "string"
+        }
+      }
+    },
+    "generation_overrides": {
+      "type": "object",
+      "properties": {
+        "octree_resolution": { "type": ["integer", "null"] },
+        "face_count": { "type": ["integer", "null"] },
+        "yaw_deg": { "type": ["number", "null"] },
+        "remesh_watertight": { "type": "boolean" },
+        "carve_clipping_clearance": { "type": "boolean" },
+        "boost_face_detail_pass": { "type": "boolean" },
+        "rerun_skin_weights": { "type": "boolean" }
+      }
+    }
+  }
+}

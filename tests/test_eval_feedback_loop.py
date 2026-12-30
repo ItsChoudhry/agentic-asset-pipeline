@@ -1,0 +1,332 @@
+"""Tests for static 3D profile tiers, geometric precision evals, and mandatory JSON feedback loop."""
+
+from __future__ import annotations
+
+import json
+import math
+import subprocess
+import sys
+import tomllib
+from pathlib import Path
+
+import jsonschema
+import numpy as np
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "_tools"))
+
+import eval_feedback  # noqa: E402
+import eval_gate  # noqa: E402
+import rlvr_rewards  # noqa: E402
+
+
+def _make_closed_box(
+    x0: float, x1: float, y0: float, y1: float, z0: float, z1: float
+) -> tuple[np.ndarray, np.ndarray]:
+    verts = np.array(
+        [
+            [x0, y0, z0],
+            [x1, y0, z0],
+            [x1, y1, z0],
+            [x0, y1, z0],
+            [x0, y0, z1],
+            [x1, y0, z1],
+            [x1, y1, z1],
+            [x0, y1, z1],
+        ],
+        dtype=np.float64,
+    )
+    tris = np.array(
+        [
+            [0, 2, 1], [0, 3, 2],  # -Z
+            [4, 5, 6], [4, 6, 7],  # +Z
+            [0, 1, 5], [0, 5, 4],  # -Y
+            [2, 3, 7], [2, 7, 6],  # +Y
+            [0, 4, 7], [0, 7, 3],  # -X
+            [1, 2, 6], [1, 6, 5],  # +X
+        ],
+        dtype=np.int32,
+    )
+    return verts, tris
+
+
+def _merge_meshes(
+    parts: list[tuple[np.ndarray, np.ndarray]]
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    all_v, all_t, all_p = [], [], []
+    offset = 0
+    for pid, (v, t) in enumerate(parts):
+        all_v.append(v)
+        all_t.append(t + offset)
+        all_p.append(np.full(t.shape[0], pid, dtype=np.int32))
+        offset += v.shape[0]
+    return np.vstack(all_v), np.vstack(all_t), np.concatenate(all_p)
+
+
+def _make_clean_character_mesh() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Construct a clean, non-clipping, watertight, +Y up, +Z forward character blockout."""
+    parts = [
+        # Left & right legs (separated across X=0)
+        _make_closed_box(0.06, 0.22, 0.0, 0.86, -0.10, 0.14),
+        _make_closed_box(-0.22, -0.06, 0.0, 0.86, -0.10, 0.14),
+        # Torso
+        _make_closed_box(-0.24, 0.24, 0.86, 1.48, -0.12, 0.14),
+        # Left & right arms (A-pose clearance from torso)
+        _make_closed_box(0.26, 0.62, 1.18, 1.44, -0.08, 0.08),
+        _make_closed_box(-0.62, -0.26, 1.18, 1.44, -0.08, 0.08),
+        # Head (watertight, slightly forward +Z nose ridge for feature prominence)
+        _make_closed_box(-0.12, 0.12, 1.48, 1.80, -0.11, 0.13),
+        # Distinct nose/brow relief protruding cleanly in +Z (zero overlap with head box)
+        _make_closed_box(-0.03, 0.03, 1.58, 1.70, 0.131, 0.175),
+        # Separated hair crown cap cleanly above/behind head (zero clipping into face)
+        _make_closed_box(-0.13, 0.13, 1.805, 1.88, -0.13, 0.10),
+    ]
+    return _merge_meshes(parts)
+
+
+def _make_smooth_uv_sphere(radius: float = 0.5, rings: int = 14, segs: int = 24) -> tuple[np.ndarray, np.ndarray]:
+    verts = [[0.0, radius, 0.0]]
+    for i in range(1, rings):
+        phi = math.pi * i / rings
+        y = radius * math.cos(phi)
+        r = radius * math.sin(phi)
+        for j in range(segs):
+            theta = 2.0 * math.pi * j / segs
+            verts.append([r * math.cos(theta), y, r * math.sin(theta)])
+    verts.append([0.0, -radius, 0.0])
+    tris = []
+    # Top cap
+    for j in range(segs):
+        jn = (j + 1) % segs
+        tris.append([0, 1 + jn, 1 + j])
+    # Middle rings
+    for i in range(rings - 2):
+        r0 = 1 + i * segs
+        r1 = 1 + (i + 1) * segs
+        for j in range(segs):
+            jn = (j + 1) % segs
+            tris.append([r0 + j, r0 + jn, r1 + jn])
+            tris.append([r0 + j, r1 + jn, r1 + j])
+    # Bottom cap
+    bot = len(verts) - 1
+    rlast = 1 + (rings - 2) * segs
+    for j in range(segs):
+        jn = (j + 1) % segs
+        tris.append([bot, rlast + j, rlast + jn])
+    return np.asarray(verts, dtype=np.float64), np.asarray(tris, dtype=np.int32)
+
+
+def test_profiles_configure_character_environment_object_and_distinct_tiers() -> None:
+    profiles_dir = ROOT / "_shared" / "profiles"
+    expected_profiles = ("high-poly", "modular-prop", "default-lowpoly", "raylib-retro")
+    loaded: dict[str, dict] = {}
+    for name in expected_profiles:
+        p = profiles_dir / f"{name}.toml"
+        assert p.is_file(), f"Missing profile {p}"
+        with p.open("rb") as fh:
+            data = tomllib.load(fh)
+        loaded[name] = data
+        assert data["eval_thresholds"]["require_json_feedback_loop"] is True
+        for asset_type in ("character", "environment", "object"):
+            assert asset_type in data["budgets_3d"], f"{name} missing budgets_3d.{asset_type}"
+            assert asset_type in data["generation_profiles"], f"{name} missing generation_profiles.{asset_type}"
+            gp = data["generation_profiles"][asset_type]
+            assert gp["canonical_facing"] == "+Z"
+            assert len(gp["prompt_modifiers"]) >= 1
+
+    # Distinct high-poly hero vs modular-prop generation tiers
+    assert loaded["high-poly"]["profile"]["tier"] == "high-poly-hero"
+    assert loaded["modular-prop"]["profile"]["tier"] == "modular-prop"
+    assert loaded["high-poly"]["generation_profiles"]["character"]["default_lane"] == "colab-gen3d"
+    assert loaded["modular-prop"]["generation_profiles"]["object"]["default_lane"] == "local-bpy"
+    assert (
+        loaded["high-poly"]["budgets_3d"]["object"]["max_triangles"]
+        > loaded["modular-prop"]["budgets_3d"]["object"]["max_triangles"]
+    )
+    assert loaded["modular-prop"]["coordinate_system"]["grid_snap_m"] == 0.25
+
+
+def test_geometric_precision_detects_hair_into_face_clipping() -> None:
+    # Clean character passes clipping check
+    v_ok, t_ok, p_ok = _make_clean_character_mesh()
+    res_ok = rlvr_rewards.evaluate_geometric_precision_rewards(
+        v_ok, t_ok, category="character", part_ids=p_ok, symmetry_mode="bilateral_x"
+    )
+    chk_ok = {c["rule_id"]: c for c in res_ok["checks"]}
+    assert chk_ok["MESH_CLIPPING_INTERPENETRATION"]["passed"] is True
+    assert chk_ok["MESH_CLIPPING_INTERPENETRATION"]["actual"]["face_region_clipping_pairs"] == 0
+
+    # Add a hair strand slab piercing straight through the head/face box
+    hair_spike = _make_closed_box(-0.08, 0.08, 1.56, 1.72, -0.02, 0.20)
+    parts_bad = [
+        _make_closed_box(-0.12, 0.12, 1.48, 1.80, -0.11, 0.13),  # head/face
+        _make_closed_box(-0.24, 0.24, 0.0, 1.48, -0.12, 0.14),   # body
+        hair_spike,                                               # clipping hair slab!
+    ]
+    v_bad, t_bad, p_bad = _merge_meshes(parts_bad)
+    res_bad = rlvr_rewards.evaluate_geometric_precision_rewards(
+        v_bad, t_bad, category="character", part_ids=p_bad, symmetry_mode="bilateral_x"
+    )
+    chk_bad = {c["rule_id"]: c for c in res_bad["checks"]}
+    assert chk_bad["MESH_CLIPPING_INTERPENETRATION"]["passed"] is False
+    assert chk_bad["MESH_CLIPPING_INTERPENETRATION"]["actual"]["face_region_clipping_pairs"] > 0
+    assert chk_bad["MESH_CLIPPING_INTERPENETRATION"]["actual"]["cross_part_pairs"] > 0
+
+
+def test_geometric_precision_detects_non_manifold_and_sliver_distortion() -> None:
+    v_box, t_box = _make_closed_box(-0.5, 0.5, 0.0, 1.0, -0.5, 0.5)
+    res_ok = rlvr_rewards.evaluate_geometric_precision_rewards(v_box, t_box, category="object")
+    chk_ok = {c["rule_id"]: c for c in res_ok["checks"]}
+    assert chk_ok["MESH_GEOMETRIC_DISTORTION_MANIFOLD"]["passed"] is True
+    assert chk_ok["MESH_GEOMETRIC_DISTORTION_MANIFOLD"]["actual"]["non_manifold_edges"] == 0
+
+    # Add a non-manifold internal fin sharing an existing edge + a needle sliver triangle
+    extra_v = np.array([[0.0, 0.5, 0.0], [2.0, 0.001, -0.5]], dtype=np.float64)
+    v_bad = np.vstack([v_box, extra_v])
+    # Edge (0, 1) now has 3 incident faces (non-manifold) + stretched sliver (0, 1, 9)
+    t_bad = np.vstack([t_box, [[0, 1, 8], [0, 1, 9]]])
+    res_bad = rlvr_rewards.evaluate_geometric_precision_rewards(
+        v_bad,
+        t_bad,
+        category="object",
+        thresholds={"max_non_manifold_edge_ratio": 0.0, "max_distortion_ratio": 0.01},
+    )
+    chk_bad = {c["rule_id"]: c for c in res_bad["checks"]}
+    assert chk_bad["MESH_GEOMETRIC_DISTORTION_MANIFOLD"]["passed"] is False
+    assert chk_bad["MESH_GEOMETRIC_DISTORTION_MANIFOLD"]["actual"]["non_manifold_edges"] >= 1
+    assert chk_bad["MESH_GEOMETRIC_DISTORTION_MANIFOLD"]["actual"]["sliver_tris"] >= 1
+
+
+def test_geometric_precision_detects_bad_orientation_and_featureless_blob() -> None:
+    # Lying-flat Z-up character fails MESH_ORIENTATION_ALIGNMENT
+    v_char, t_char, p_char = _make_clean_character_mesh()
+    res_upright = rlvr_rewards.evaluate_geometric_precision_rewards(
+        v_char, t_char, category="character", part_ids=p_char, symmetry_mode="bilateral_x"
+    )
+    chk_up = {c["rule_id"]: c for c in res_upright["checks"]}
+    assert chk_up["MESH_ORIENTATION_ALIGNMENT"]["passed"] is True
+
+    # Rotate character 90 deg around X so height lies flat along +Z (classic Z-up bug)
+    v_flat = v_char.copy()
+    v_flat[:, 1], v_flat[:, 2] = v_char[:, 2], v_char[:, 1]
+    res_flat = rlvr_rewards.evaluate_geometric_precision_rewards(
+        v_flat, t_char, category="character", part_ids=p_char, symmetry_mode="bilateral_x"
+    )
+    chk_flat = {c["rule_id"]: c for c in res_flat["checks"]}
+    assert chk_flat["MESH_ORIENTATION_ALIGNMENT"]["passed"] is False
+
+    # Smooth featureless sphere fails MESH_FEATURE_PROMINENCE on high-poly threshold
+    v_sph, t_sph = _make_smooth_uv_sphere(radius=0.5, rings=16, segs=24)
+    res_sph = rlvr_rewards.evaluate_geometric_precision_rewards(
+        v_sph, t_sph, category="object", thresholds={"min_feature_prominence": 0.45}
+    )
+    chk_sph = {c["rule_id"]: c for c in res_sph["checks"]}
+    assert chk_sph["MESH_FEATURE_PROMINENCE"]["passed"] is False
+    assert chk_sph["MESH_FEATURE_PROMINENCE"]["score"] < 0.45
+
+
+def test_eval_gate_emits_schema_valid_json_feedback_and_consumes_prompt_modifiers(tmp_path: Path) -> None:
+    asset_dir = tmp_path / "hero-test"
+    (asset_dir / "01_brief").mkdir(parents=True)
+    (asset_dir / "04_eval").mkdir(parents=True)
+    (asset_dir / "CONTEXT.md").write_text(
+        "---\nid: hero-test\nkind: 3d\ncategory: character\nprofile: high-poly\n---\n",
+        encoding="utf-8",
+    )
+    (asset_dir / "01_brief" / "prompt.md").write_text(
+        "---\ntarget_height_m: 1.80\n---\nAnime swordsman hero in A-pose.\n",
+        encoding="utf-8",
+    )
+    metrics = {
+        "schema_version": "1.0.0",
+        "asset_id": "hero-test",
+        "kind": "3d",
+        "category": "character",
+        "profile": "high-poly",
+        "target_file": "03_normalize/normalized.glb",
+        "passed": False,
+        "checks": [
+            {
+                "rule_id": "MESH_CLIPPING_INTERPENETRATION",
+                "passed": False,
+                "message": "Hair clipping into face (4 face_zone pairs)",
+                "actual": {"face_region_clipping_pairs": 4},
+                "limit": {"max_face_clipping_pairs": 0},
+            },
+            {
+                "rule_id": "MESH_GEOMETRIC_DISTORTION_MANIFOLD",
+                "passed": False,
+                "message": "Non-manifold neck seam (12 non-manifold edges)",
+                "actual": {"non_manifold_edges": 12},
+                "limit": {"max_non_manifold_edge_ratio": 0.005},
+            },
+            {
+                "rule_id": "MESH_FEATURE_PROMINENCE",
+                "passed": False,
+                "message": "Melted featureless face (R_feat=0.21)",
+                "actual": {"R_feature_prominence": 0.21},
+                "limit": 0.45,
+            },
+        ],
+    }
+    (asset_dir / "04_eval" / "metrics.json").write_text(json.dumps(metrics), encoding="utf-8")
+    (asset_dir / "04_eval" / "visual_eval.md").write_text(
+        "---\nverdict: fail\nroute_on_fail: 02_generate\ncriteria:\n  SILHOUETTE_MATCH: pass\n  ZERO_VISUAL_DEFECTS: fail\n---\nHair clips forehead.\n",
+        encoding="utf-8",
+    )
+
+    rc = eval_gate.main([str(asset_dir), "--attempt", "1"])
+    assert rc == 1
+
+    fb_path = asset_dir / "04_eval" / "feedback_loop.json"
+    assert fb_path.is_file(), "eval_gate must automatically emit 04_eval/feedback_loop.json"
+    check_text = (asset_dir / "04_eval" / "check.md").read_text(encoding="utf-8")
+    assert "fail: 02_generate" in check_text
+    assert "feedback_json: 04_eval/feedback_loop.json" in check_text
+
+    # Validate feedback_loop.json strictly against JSON Schema Draft 2020-12
+    schema = json.loads((ROOT / "_shared" / "schemas" / "eval-feedback.schema.json").read_text(encoding="utf-8"))
+    fb_data = json.loads(fb_path.read_text(encoding="utf-8"))
+    jsonschema.validate(instance=fb_data, schema=schema)
+
+    assert fb_data["passed"] is False
+    assert fb_data["route_on_fail"] == "02_generate"
+    failed_ids = {r["rule_id"] for r in fb_data["failed_rules"]}
+    assert {
+        "MESH_CLIPPING_INTERPENETRATION",
+        "MESH_GEOMETRIC_DISTORTION_MANIFOLD",
+        "MESH_FEATURE_PROMINENCE",
+        "ZERO_VISUAL_DEFECTS",
+    }.issubset(failed_ids)
+    assert fb_data["generation_overrides"]["carve_clipping_clearance"] is True
+    assert fb_data["generation_overrides"]["remesh_watertight"] is True
+    assert fb_data["generation_overrides"]["boost_face_detail_pass"] is True
+    assert fb_data["generation_overrides"]["octree_resolution"] >= 416
+
+    # Programmatically consume feedback_loop.json via CLI into next generation pass prompt modifiers
+    applied_out = asset_dir / "02_generate" / "applied_feedback.json"
+    res = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            str(ROOT / "_tools" / "eval_feedback.py"),
+            "apply",
+            "--feedback",
+            str(fb_path),
+            "--prompt",
+            str(asset_dir / "01_brief" / "prompt.md"),
+            "--out",
+            str(applied_out),
+        ],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, res.stderr
+    applied = json.loads(applied_out.read_text(encoding="utf-8"))
+    assert "Anime swordsman hero" in applied["compiled_prompt"]
+    assert "hair clipping into face" in applied["negative_prompt"].lower()
+    assert "carve_clipping_clearance" in applied["geometry_repair_actions"]
+    assert "remesh_watertight" in applied["geometry_repair_actions"]
+    assert "boost_face_detail_pass" in applied["geometry_repair_actions"]

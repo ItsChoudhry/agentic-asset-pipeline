@@ -1,30 +1,31 @@
 # _shared — Factory Rules, Profiles, Evals & Schemas
 
-Stable cross-pipeline L3 references. Load only the specific profile, spec, rubric, or schema declared by the active stage's `CONTEXT.md`.
+Stable cross-pipeline L3 references for **static 3D mesh, sculpting, rigging, skinning** and **2D asset** production. Load only the specific profile, spec, rubric, or schema declared by the active stage's `CONTEXT.md`. *(Deprecated animation specs/schemas live in `abandoned-animation-pipeline/`.)*
 
 ## Profiles (`profiles/`)
 
-- [default-lowpoly.toml](profiles/default-lowpoly.toml) — Stylized low-poly PBR budgets for Raylib 3D/2D (`<= 1,500` tris props, `512px` textures).
-- [raylib-retro.toml](profiles/raylib-retro.toml) — Low-res / PS1-style crisp budgets (`<= 600` tris props, `128px` textures, POT 2D sprites).
-- [high-poly.toml](profiles/high-poly.toml) — High-poly real-time PBR game budgets (`<= 35,000` tris characters, `<= 12,000` tris props, `<= 20,000` tris environment, `2048px` POT textures).
+Every profile defines explicit `[budgets_3d.*]` and `[generation_profiles.{character,environment,object}]` sections for consistent type-specific fidelity, while separating high-poly hero assets from modular prop generation:
+
+- [high-poly.toml](profiles/high-poly.toml) — **High-poly hero** static 3D PBR, sculpting, rigging & skinning (`<= 35,000` tris characters, `<= 20,000` tris environments, `<= 12,000` tris objects, `2048px` POT textures, strict `[rlvr_gates]`).
+- [modular-prop.toml](profiles/modular-prop.toml) — **Modular prop / kit-piece** generation (`0.25m` grid snap, `2%` dimension tolerance, `<= 3,000` tris objects, `<= 6,000` tris environments, strict zero-clipping & manifold `[rlvr_gates]`).
+- [default-lowpoly.toml](profiles/default-lowpoly.toml) — Stylized low-poly PBR budgets for Raylib 3D/2D (`<= 1,500` tris objects/props, `<= 5,000` tris characters, `512px`/`1024px` textures).
+- [raylib-retro.toml](profiles/raylib-retro.toml) — Low-res / PS1-style crisp budgets (`<= 600` tris objects/props, `128px` textures, POT 2D sprites).
 
 ## Specifications (`specs/`)
 
-- [3d-raylib-rules.md](specs/3d-raylib-rules.md) — Coordinate system (`+Y` up, `+Z` forward, meters), GLB/cgltf constraints, and all 15 base 3D/GLTF rule IDs.
-- [3d-rig-socket-rules.md](specs/3d-rig-socket-rules.md) — Rigging, vertex-wind, and socket constraints, archetypes, socket taxonomy, mating math, and 13 `RIG_*` / `SOCKET_*` rule IDs.
-- [3d-anim-rules.md](specs/3d-anim-rules.md) — Raylib 5.5/6.0-dev glTF animation constraints, Blender 5.3 Slotted Actions & export flags, 7 `ANIM_*` rule IDs, Pose DSL, and scene choreography contracts.
+- [3d-raylib-rules.md](specs/3d-raylib-rules.md) — Coordinate system (`+Y` up, `+Z` forward, meters), GLB/cgltf constraints, and base 3D/GLTF + geometric precision rule IDs.
+- [3d-rig-socket-rules.md](specs/3d-rig-socket-rules.md) — Rigging, skinning, vertex-wind, and socket constraints, archetypes, socket taxonomy, mating math, and `RIG_*` / `SOCKET_*` rule IDs.
 - [2d-raylib-rules.md](specs/2d-raylib-rules.md) — PNG color modes, POT/dimensions, alpha fringe, content coverage, and all 4 2D rule IDs.
-- [manifest-contract.md](specs/manifest-contract.md) — C++/Raylib consumption contract for `exports/<profile>/<id>/manifest.json` and `extensions` (`rig`, `animations`, `sockets`).
+- [manifest-contract.md](specs/manifest-contract.md) — C++/Raylib consumption contract for `exports/<profile>/<id>/manifest.json` and `extensions` (`rig`, `sockets`).
 
 ## Evaluation & Iteration (`evals/`)
 
-- [3d-rubric.md](evals/3d-rubric.md) — Binary critique-first Vision Judge rubric and `visual_eval.md` frontmatter for 3D assets.
+- [3d-rubric.md](evals/3d-rubric.md) — Binary critique-first Vision Judge rubric and `visual_eval.md` frontmatter for static 3D assets, rigs, and skinning.
 - [2d-rubric.md](evals/2d-rubric.md) — Binary critique-first Vision Judge rubric and `visual_eval.md` frontmatter for 2D assets.
-- [iteration-policy.md](evals/iteration-policy.md) — Deterministic + visual gate rules, failure routing, and max-3 escalation policy.
+- [iteration-policy.md](evals/iteration-policy.md) — Deterministic + visual gate rules, mandatory JSON feedback loop (`04_eval/feedback_loop.json`), failure routing, and max-3 escalation policy.
 
 ## Schemas (`schemas/`)
 
-- [asset-manifest.schema.json](schemas/asset-manifest.schema.json) — JSON Schema Draft 2020-12 for `manifest.json` (`1.0.0`, including `extensions.animations[]`).
-- [eval-metrics.schema.json](schemas/eval-metrics.schema.json) — JSON Schema Draft 2020-12 for deterministic validator outputs (`3d`, `2d`, `gltf`, `clip_count`, `extensions_preview.animations`).
-- [motion-plan.schema.json](schemas/motion-plan.schema.json) — JSON Schema Draft 2020-12 for Pose & Clip DSL (`motion_plan.json`).
-- [scene-manifest.schema.json](schemas/scene-manifest.schema.json) — JSON Schema Draft 2020-12 for multi-asset choreographed scenes (`scene_manifest.json`).
+- [asset-manifest.schema.json](schemas/asset-manifest.schema.json) — JSON Schema Draft 2020-12 for `manifest.json` (`1.0.0`).
+- [eval-metrics.schema.json](schemas/eval-metrics.schema.json) — JSON Schema Draft 2020-12 for deterministic validator outputs (`3d`, `2d`, `gltf`, geometric precision & `rlvr_rewards`).
+- [eval-feedback.schema.json](schemas/eval-feedback.schema.json) — JSON Schema Draft 2020-12 for `04_eval/feedback_loop.json` structured eval-to-prompt modifiers.

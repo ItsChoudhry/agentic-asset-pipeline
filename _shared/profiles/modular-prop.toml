@@ -1,0 +1,200 @@
+[profile]
+name = "modular-prop"
+tier = "modular-prop"
+description = "Modular prop and architectural kit-piece profile tuned for exact grid snapping, clean manifold geometry, and Raylib batching"
+
+[coordinate_system]
+up_axis = "+Y"
+forward_axis = "+Z"
+units = "meters"
+default_pivot = "bottom-center"
+grid_snap_m = 0.25
+
+[budgets_3d.object]
+max_triangles = 3000
+max_materials = 2
+max_texture_size = 1024
+require_power_of_two_textures = true
+dimension_tolerance_pct = 2.0
+max_bones = 16
+
+[budgets_3d.prop]
+max_triangles = 3000
+max_materials = 2
+max_texture_size = 1024
+require_power_of_two_textures = true
+dimension_tolerance_pct = 2.0
+max_bones = 16
+
+[budgets_3d.environment]
+max_triangles = 6000
+max_materials = 3
+max_texture_size = 1024
+require_power_of_two_textures = true
+dimension_tolerance_pct = 2.0
+max_bones = 16
+
+[budgets_3d.character]
+max_triangles = 8000
+max_materials = 4
+max_texture_size = 1024
+require_power_of_two_textures = true
+dimension_tolerance_pct = 3.0
+max_bones = 64
+
+[generation_profiles.object]
+asset_type = "object"
+tier = "modular-prop"
+default_lane = "local-bpy"
+sculpt_resolution = 256
+target_faces = 2500
+texture_size = 1024
+default_rig_archetype = "none"
+rest_pose = "rest"
+symmetry_mode = "modular_grid"
+canonical_facing = "+Z"
+require_rigging = false
+require_skinning = false
+prompt_modifiers = [
+  "exact modular kit dimensions snapped to 0.25m increments with flush mating faces",
+  "clean chamfered silhouettes, watertight manifold topology, zero self-intersection",
+  "explicit snap/mount socket alignment on +Z outward normals",
+]
+negative_modifiers = [
+  "organic blobby distortion",
+  "non-manifold open backs",
+  "clipping overlapping sub-parts",
+  "off-axis rotated bounds",
+]
+
+[generation_profiles.environment]
+asset_type = "environment"
+tier = "modular-prop"
+default_lane = "local-bpy"
+sculpt_resolution = 256
+target_faces = 5000
+texture_size = 1024
+default_rig_archetype = "none"
+rest_pose = "rest"
+symmetry_mode = "modular_grid"
+canonical_facing = "+Z"
+require_rigging = false
+require_skinning = false
+prompt_modifiers = [
+  "repeatable modular architectural piece with exact seam boundaries and bottom-center pivot",
+  "watertight closed geometry, crisp structural trim, zero coplanar z-fighting",
+]
+negative_modifiers = [
+  "cracked modular seams",
+  "non-manifold edges",
+  "stretched sliver triangles",
+]
+
+[generation_profiles.character]
+asset_type = "character"
+tier = "modular-prop"
+default_lane = "local-bpy"
+sculpt_resolution = 256
+target_faces = 7000
+texture_size = 1024
+default_rig_archetype = "humanoid"
+rest_pose = "a_pose"
+symmetry_mode = "bilateral_x"
+canonical_facing = "+Z"
+require_rigging = true
+require_skinning = true
+prompt_modifiers = [
+  "clean stylized modular-kit character with crisp blockout features and symmetrical A-pose",
+  "watertight manifold limbs with clear separation and zero hair-or-accessory clipping",
+]
+negative_modifiers = [
+  "clipping accessories",
+  "non-manifold holes",
+  "distorted sliver polygons",
+]
+
+[raylib_gltf]
+format = "glb"
+max_vertices_per_primitive = 65535
+disallow_extensions = [
+  "KHR_draco_mesh_compression",
+  "EXT_meshopt_compression",
+  "KHR_mesh_quantization",
+  "KHR_texture_transform",
+  "KHR_texture_basisu",
+  "KHR_materials_pbrSpecularGlossiness",
+]
+disallow_morph_targets = true
+require_applied_transforms = true
+require_embedded_textures = true
+allow_non_manifold = false
+max_degenerate_face_ratio = 0.002
+
+[rigging_3d]
+max_skins = 1
+max_influences_per_vertex = 4
+max_bone_name_len = 31
+hard_max_bones = 255
+max_bone_scale_error = 0.001
+weight_sum_tolerance = 0.001
+default_foliage_mode = "foliage_vertex_wind"
+allowed_foliage_modes = ["foliage_vertex_wind", "foliage_bones"]
+
+[sockets_3d]
+socket_storage = "manifest_and_gltf_empty"
+bake_socket_bones = false
+socket_bounds_margin_ratio = 0.20
+max_socket_name_len = 63
+
+[budgets_2d.sprite]
+max_width = 512
+max_height = 512
+require_power_of_two = false
+require_alpha_channel = true
+max_alpha_fringe_ratio = 0.02
+min_content_coverage = 0.05
+
+[budgets_2d.tile]
+max_width = 512
+max_height = 512
+require_power_of_two = true
+require_alpha_channel = false
+max_alpha_fringe_ratio = 0.02
+min_content_coverage = 0.05
+
+[budgets_2d.ui]
+max_width = 1024
+max_height = 1024
+require_power_of_two = false
+require_alpha_channel = true
+max_alpha_fringe_ratio = 0.02
+min_content_coverage = 0.05
+
+[eval_thresholds]
+deterministic_must_pass_all = true
+visual_binary_checks_must_pass_all = true
+require_fresh_judge_context = true
+require_json_feedback_loop = true
+feedback_json_filename = "feedback_loop.json"
+max_iterations = 3
+
+[rlvr_gates]
+# Strict geometric precision gates for modular kit snapping & zero-clipping props
+enforce = true
+max_clipping_ratio = 0.002
+max_face_clipping_pairs = 0
+max_non_manifold_edge_ratio = 0.0
+max_open_boundary_edge_ratio = 0.005
+max_distortion_ratio = 0.015
+max_triangle_aspect_ratio = 10.0
+min_orientation_alignment = 0.78
+min_feature_prominence = 0.40
+min_bone_containment = 0.72
+min_volumetric_coverage = 0.55
+max_bilateral_bleed_ratio = 0.04
+max_stress_stretch_p99 = 2.35
+disallow_analytic_fallback = false
+min_thigh_gap_ratio = 0.015
+min_face_texel_ratio = 1.2
+max_albedo_shadow_clip_ratio = 0.35
+max_skin_tone_delta_rgb = 0.16

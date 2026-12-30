@@ -1,20 +1,13 @@
 [profile]
 name = "high-poly"
-description = "High-poly real-time PBR game asset profile for Raylib 3D/2D games"
+tier = "high-poly-hero"
+description = "High-poly hero static 3D PBR, sculpting, rigging, and skinning profile for Raylib 3D/2D games"
 
 [coordinate_system]
 up_axis = "+Y"
 forward_axis = "+Z"
 units = "meters"
 default_pivot = "bottom-center"
-
-[budgets_3d.prop]
-max_triangles = 12000
-max_materials = 6
-max_texture_size = 2048
-require_power_of_two_textures = true
-dimension_tolerance_pct = 5.0
-max_bones = 48
 
 [budgets_3d.character]
 max_triangles = 35000
@@ -31,6 +24,95 @@ max_texture_size = 2048
 require_power_of_two_textures = true
 dimension_tolerance_pct = 5.0
 max_bones = 48
+
+[budgets_3d.object]
+max_triangles = 12000
+max_materials = 6
+max_texture_size = 2048
+require_power_of_two_textures = true
+dimension_tolerance_pct = 5.0
+max_bones = 48
+
+[budgets_3d.prop]
+max_triangles = 12000
+max_materials = 6
+max_texture_size = 2048
+require_power_of_two_textures = true
+dimension_tolerance_pct = 5.0
+max_bones = 48
+
+[generation_profiles.character]
+asset_type = "character"
+tier = "high-poly-hero"
+default_lane = "colab-gen3d"
+sculpt_resolution = 384
+target_faces = 32000
+texture_size = 2048
+default_rig_archetype = "humanoid"
+rest_pose = "a_pose"
+symmetry_mode = "bilateral_x"
+canonical_facing = "+Z"
+require_rigging = true
+require_skinning = true
+prompt_modifiers = [
+  "front-facing canonical +Z forward, upright +Y up symmetrical A-pose",
+  "crisp sculpted facial features with separated hair strands and zero hair-into-face clipping",
+  "clean inner-thigh separation, watertight closed neck/collar seam, distinct fingers",
+]
+negative_modifiers = [
+  "hair clipping into face",
+  "open neck hole",
+  "fused inner thighs",
+  "melted featureless face",
+  "non-manifold mesh",
+]
+
+[generation_profiles.environment]
+asset_type = "environment"
+tier = "high-poly-hero"
+default_lane = "local-bpy"
+sculpt_resolution = 320
+target_faces = 18000
+texture_size = 2048
+default_rig_archetype = "none"
+rest_pose = "rest"
+symmetry_mode = "architectural"
+canonical_facing = "+Z"
+require_rigging = false
+require_skinning = false
+prompt_modifiers = [
+  "crisp architectural silhouettes, clean chamfered edges, grounded base at y=0",
+  "watertight closed manifold surfaces with consistent outward normals and zero z-fighting",
+]
+negative_modifiers = [
+  "floating disconnected geometry",
+  "non-manifold open walls",
+  "interpenetrating trim meshes",
+]
+
+[generation_profiles.object]
+asset_type = "object"
+tier = "high-poly-hero"
+default_lane = "colab-gen3d"
+sculpt_resolution = 320
+target_faces = 10000
+texture_size = 2048
+default_rig_archetype = "none"
+rest_pose = "rest"
+symmetry_mode = "bilateral_x"
+canonical_facing = "+Z"
+require_rigging = false
+require_skinning = false
+prompt_modifiers = [
+  "hero-grade sculpted silhouette, crisp hard-surface bevels and prominent surface detail",
+  "canonical +Z forward upright +Y up orientation, watertight manifold mesh with zero clipping",
+]
+negative_modifiers = [
+  "warped asymmetric geometry",
+  "self-intersecting surfaces",
+  "non-manifold edges",
+  "melted blobby edges",
+]
 
 [raylib_gltf]
 format = "glb"
@@ -65,23 +147,6 @@ bake_socket_bones = false
 socket_bounds_margin_ratio = 0.30
 max_socket_name_len = 63
 
-[animations_3d]
-max_clips = 32
-max_clip_name_len = 31
-min_duration_sec = 0.05
-max_duration_sec = 30.0
-default_fps = 30
-allowed_fps = [12, 15, 24, 30, 60]
-allowed_interpolations = ["LINEAR", "STEP"]
-max_quat_norm_error = 0.001
-max_bone_scale_error = 0.001
-loop_pos_epsilon_m = 0.005
-loop_rot_epsilon_deg = 1.5
-loop_scale_epsilon = 0.001
-floor_penetration_tolerance_m = 0.03
-max_bounds_expansion_ratio = 3.5
-allow_non_skinned_node_anims = false
-
 [budgets_2d.sprite]
 max_width = 1024
 max_height = 1024
@@ -110,11 +175,21 @@ min_content_coverage = 0.05
 deterministic_must_pass_all = true
 visual_binary_checks_must_pass_all = true
 require_fresh_judge_context = true
+require_json_feedback_loop = true
+feedback_json_filename = "feedback_loop.json"
 max_iterations = 3
 
 [rlvr_gates]
-# Enforces SOTA 3D RLVR verifiable checks (SkinTokens, HY-Motion/GVHMR, TRELLIS.2/PartUV)
+# Static 3D geometric precision + SkinTokens rigging/skinning verifiable gates
 enforce = true
+max_clipping_ratio = 0.005
+max_face_clipping_pairs = 0
+max_non_manifold_edge_ratio = 0.005
+max_open_boundary_edge_ratio = 0.015
+max_distortion_ratio = 0.02
+max_triangle_aspect_ratio = 12.0
+min_orientation_alignment = 0.72
+min_feature_prominence = 0.45
 min_bone_containment = 0.72
 min_volumetric_coverage = 0.55
 max_bilateral_bleed_ratio = 0.04
@@ -123,7 +198,4 @@ disallow_analytic_fallback = true
 min_thigh_gap_ratio = 0.015
 min_face_texel_ratio = 1.5
 max_albedo_shadow_clip_ratio = 0.35
-max_foot_skate_mps = 0.35
-max_ground_penetration_m = 0.03
-max_jerk_mps3 = 180.0
-max_grip_lock_error_m = 0.08
+max_skin_tone_delta_rgb = 0.14

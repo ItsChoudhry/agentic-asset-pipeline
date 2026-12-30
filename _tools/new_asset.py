@@ -20,7 +20,7 @@ from pathlib import Path
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 SNAKE_RE = re.compile(r"^[a-z0-9][a-z0-9_]*$")
 VALID_CATEGORIES = {
-    "3d": ("prop", "character", "environment"),
+    "3d": ("prop", "object", "character", "environment"),
     "2d": ("sprite", "tile", "ui"),
 }
 

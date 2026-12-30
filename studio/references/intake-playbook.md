@@ -12,7 +12,7 @@ Turn loose creative requests into crisp, bounded production briefs without over-
 
 ## Required Brief Fields
 
-1. **Asset Identity**: `kebab-case` `id` (`^[a-z0-9][a-z0-9-]*$`), `kind` (`3d|2d`), `category` (`prop|character|environment` or `sprite|tile|ui`), `profile`.
+1. **Asset Identity**: `kebab-case` `id` (`^[a-z0-9][a-z0-9-]*$`), `kind` (`3d|2d`), `category` (`character|environment|object|prop` or `sprite|tile|ui`), `profile` (`high-poly` for hero sculpted/rigged assets, `modular-prop` for snappable kit pieces, `default-lowpoly` or `raylib-retro` for stylized low-poly).
 2. **Dimensions & Anchor**:
    - 3D: `pivot` (`bottom-center` default) and `target_dimensions_m` (`[x, y, z]`) or `target_height_m`.
    - 2D: `target_size_px` (`[w, h]`), pixel-art vs painted, transparency requirement (`sprite`/`ui` = alpha, `tile` = opaque/POT).
@@ -36,10 +36,9 @@ Infer rig & socket defaults from the prompt and `01_brief/inspos/` without over-
 
 **Cross-asset pack mating**: Align socket names and types across pack members—e.g. character `hand_r` (`equip`, `aligned`) ↔ weapon `grip_primary` (`grip`, `aligned`), and modular kit `snap_east` ↔ `snap_west` (`snap`, `opposing` with `+Z` outward normal and matching grid width). Pass `--rig`, `--rest-pose`, `--chains`, and `--sockets` to `new_asset.py` to pre-populate `CONTEXT.md`.
 
-## Optional Animation Clips & Multi-Asset Scenes
+## Out-of-Scope Scope Boundary
 
-- **Animation clips (`3d` rigged assets)**: When the user requests animations (e.g., `idle`, `walk`, `attack_heavy`, `open`, `spin_loop`), stamp each clip after `03_normalize` via `python3 -I _tools/new_animation.py <id> --clip <name> [--ref <path>] [--loop] [--fps 30] [--duration 1.0] [--preset <preset>]`. Keep clip names ASCII `snake_case` (`1..31` bytes).
-- **Multi-asset scenes**: When the user asks to stage/choreograph multiple exported assets together (e.g., knight holding sword next to opening chest and spinning windmill), stamp a scene via `python3 -I _tools/new_scene.py <scene-id> --profile <profile> --assets a,b,c --duration 5.0 --fps 30 [--loop]` and lock the cast/camera/timeline in `scenes/<scene-id>/01_brief/prompt.md`.
+- **Animation & multi-asset scenes**: Deprecated and archived in `abandoned-animation-pipeline/`. Focus exclusively on static 3D mesh generation, sculpting, rigging, skinning, sockets, and 2D assets.
 
 ## Guardrails
 

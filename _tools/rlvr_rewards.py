@@ -1,19 +1,28 @@
 #!/usr/bin/env python3
-"""Verifiable 3D, Rigging & Motion Reward Oracle (3D RLVR).
+"""Verifiable 3D Geometric Precision, Rigging & Skinning Reward Oracle (3D RLVR).
 
 Implements continuous scalar rewards (0.0-1.0) and deterministic pass/fail checks
-adapted directly from frontier 2025-2026 research papers:
-  - AR3D-R1 / Hi-GRPO (arXiv:2512.10949): hierarchical coarse-to-fine stage
-    reward ensembles, anti-reward-hacking gating, and group-relative advantages.
-  - SkinTokens / TokenRig (arXiv:2602.04805): 4-term GRPO rigging rewards
+for static 3D mesh generation, sculpting, rigging, and skinning:
+  - Geometric Precision Evals (usable directly in training/generation loops):
+    1. MESH_CLIPPING_INTERPENETRATION: triangle-triangle self/cross-part clipping
+       (e.g., hair intersecting face geometry, limb-into-torso clipping).
+    2. MESH_GEOMETRIC_DISTORTION_MANIFOLD: non-manifold edges, open boundary seams,
+       degenerate faces, and extreme aspect-ratio triangle distortion.
+    3. MESH_ORIENTATION_ALIGNMENT: canonical +Y up, +Z forward facing consistency,
+       and bilateral X symmetry.
+    4. MESH_FEATURE_PROMINENCE: dihedral curvature/relief prominence globally and
+       in the character head/face zone (penalizing melted featureless surfaces).
+  - SkinTokens / TokenRig (arXiv:2602.04805): 4-term GRPO rigging & skinning rewards
     (R_vj volumetric joint coverage, R_vk bone-mesh containment, R_sc skinning
     coverage/sparsity/bilateral bleed, R_mo stress-pose deformation smoothness).
-  - HY-Motion 1.0 (arXiv:2512.23464) & GVHMR (arXiv:2409.06662): foot skating
-    (v_slip), ground penetration (v_gpen), 3rd-derivative jerk smoothness,
-    biomechanical joint limits (v_lim), and two-handed weapon grip lock.
   - TRELLIS.2 / O-Voxel (arXiv:2512.14692): humanoid limb/thigh separation,
     face-to-body UV texel density ratio, albedo delighting, and PBR roughness
     material spread.
+  - AR3D-R1 / Hi-GRPO (arXiv:2512.10949): hierarchical coarse-to-fine stage
+    reward ensembles, anti-reward-hacking gating, and group-relative advantages.
+
+Note: `evaluate_motion_rewards` is retained solely as a legacy compatibility helper;
+the animation pipeline has been deprecated into `abandoned-animation-pipeline/`.
 
 All coordinates follow Asset Factory canonical Raylib space:
   +Y up, +Z forward, +X character-left, meters.
@@ -723,6 +732,515 @@ def evaluate_motion_rewards(
 
 
 # ---------------------------------------------------------------------------
+# 2B. Static 3D Geometric Precision Evals (Training & Validation Loop Oracle)
+#     - Mesh Clipping (hair-into-face / cross-part / self-intersection)
+#     - Geometric Distortion & Non-Manifold Topology
+#     - Model Orientation Alignment (+Y up, +Z forward, bilateral symmetry)
+#     - Feature Definition Prominence (dihedral relief + hero face detail)
+# ---------------------------------------------------------------------------
+
+def _segment_intersects_tri_interior(
+    p0: np.ndarray,
+    p1: np.ndarray,
+    v0: np.ndarray,
+    v1: np.ndarray,
+    v2: np.ndarray,
+    eps: float = 1e-7,
+    margin: float = 0.02,
+) -> bool:
+    """Exact Moller-Trumbore check for segment (p0->p1) piercing triangle interior."""
+    d = p1 - p0
+    e1 = v1 - v0
+    e2 = v2 - v0
+    h = np.cross(d, e2)
+    a = float(np.dot(e1, h))
+    if abs(a) < eps:
+        return False
+    f = 1.0 / a
+    s = p0 - v0
+    u = f * float(np.dot(s, h))
+    if u <= margin or u >= 1.0 - margin:
+        return False
+    q = np.cross(s, e1)
+    v = f * float(np.dot(d, q))
+    if v <= margin or (u + v) >= 1.0 - margin:
+        return False
+    t = f * float(np.dot(e2, q))
+    return margin < t < (1.0 - margin)
+
+
+def _triangles_clip_each_other(
+    ta_verts: np.ndarray,
+    tb_verts: np.ndarray,
+) -> bool:
+    """Return True if any edge of ta pierces tb's interior or vice versa."""
+    a0, a1, a2 = ta_verts[0], ta_verts[1], ta_verts[2]
+    b0, b1, b2 = tb_verts[0], tb_verts[1], tb_verts[2]
+    for p0, p1 in ((a0, a1), (a1, a2), (a2, a0)):
+        if _segment_intersects_tri_interior(p0, p1, b0, b1, b2):
+            return True
+    for p0, p1 in ((b0, b1), (b1, b2), (b2, b0)):
+        if _segment_intersects_tri_interior(p0, p1, a0, a1, a2):
+            return True
+    return False
+
+
+def evaluate_geometric_precision_rewards(
+    verts_yup: np.ndarray,
+    tris: np.ndarray,
+    *,
+    category: str = "object",
+    rig_archetype: str | None = None,
+    part_ids: np.ndarray | None = None,
+    symmetry_mode: str | None = None,
+    thresholds: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Evaluate static 3D geometric precision for training loops & deterministic QA.
+
+    Penalizes:
+      1. Mesh clipping (MESH_CLIPPING_INTERPENETRATION): hair/accessories piercing
+         face geometry or self-intersecting sub-meshes.
+      2. Geometric distortion & non-manifold meshes (MESH_GEOMETRIC_DISTORTION_MANIFOLD):
+         non-manifold edges (>2 faces), open holes, degenerate & extreme sliver faces.
+      3. Model orientation alignment (MESH_ORIENTATION_ALIGNMENT): upright +Y up,
+         front-facing +Z forward, centered bilateral X symmetry.
+      4. Feature definition prominence (MESH_FEATURE_PROMINENCE): dihedral relief
+         globally and in the head/face hero band so melted/blobby sculpts fail.
+    """
+    cfg = thresholds or {}
+    max_clipping_ratio = float(cfg.get("max_clipping_ratio", 0.005))
+    max_face_clipping_pairs = int(cfg.get("max_face_clipping_pairs", 0))
+    max_non_manifold_ratio = float(cfg.get("max_non_manifold_edge_ratio", 0.005))
+    max_open_boundary_ratio = float(cfg.get("max_open_boundary_edge_ratio", 0.015))
+    max_distortion_ratio = float(cfg.get("max_distortion_ratio", 0.02))
+    max_aspect_ratio = float(cfg.get("max_triangle_aspect_ratio", 12.0))
+    min_orientation = float(cfg.get("min_orientation_alignment", 0.72))
+    min_feature_prominence = float(cfg.get("min_feature_prominence", 0.40))
+
+    verts = np.asarray(verts_yup, dtype=np.float64)
+    tri_arr = np.asarray(tris, dtype=np.int32)
+    cat_l = str(category).strip().lower()
+    if cat_l == "prop":
+        cat_l = "object"
+    is_char = cat_l == "character" and str(rig_archetype or "humanoid").lower() in (
+        "", "none", "humanoid", "humanoid_biped", "biped"
+    )
+    eff_sym = str(symmetry_mode or ("bilateral_x" if is_char else "none")).lower()
+
+    if verts.ndim != 2 or verts.shape[0] < 3 or tri_arr.ndim != 2 or tri_arr.shape[0] == 0:
+        empty_checks = [
+            _make_check(rid, False, 0.0, "Empty or invalid mesh for geometric precision eval")
+            for rid in (
+                "MESH_CLIPPING_INTERPENETRATION",
+                "MESH_GEOMETRIC_DISTORTION_MANIFOLD",
+                "MESH_ORIENTATION_ALIGNMENT",
+                "MESH_FEATURE_PROMINENCE",
+            )
+        ]
+        return {
+            "checks": empty_checks,
+            "rewards": {
+                "R_clipping": 0.0,
+                "R_manifold_distortion": 0.0,
+                "R_orientation": 0.0,
+                "R_feature_prominence": 0.0,
+                "geometric_precision_reward": 0.0,
+            },
+        }
+
+    mn = verts.min(axis=0)
+    mx = verts.max(axis=0)
+    extent = np.maximum(mx - mn, 1e-6)
+    h_y = float(extent[1])
+    w_x = float(extent[0])
+    d_z = float(extent[2])
+    mid_x = 0.5 * float(mn[0] + mx[0])
+
+    v0 = verts[tri_arr[:, 0]]
+    v1 = verts[tri_arr[:, 1]]
+    v2 = verts[tri_arr[:, 2]]
+    e01 = v1 - v0
+    e12 = v2 - v1
+    e20 = v0 - v2
+    cross = np.cross(e01, v2 - v0)
+    cross_norm = np.linalg.norm(cross, axis=1)
+    areas = 0.5 * cross_norm
+    tri_normals = cross / np.maximum(cross_norm[:, None], 1e-12)
+    tri_centers = (v0 + v1 + v2) / 3.0
+
+    # Weld vertices (0.1mm grid) so UV splits never look like open edges or disjoint triangles
+    q_verts = np.round(verts * 10000.0).astype(np.int64)
+    _, inv_v = np.unique(q_verts, axis=0, return_inverse=True)
+    t_w = inv_v[tri_arr]
+
+    # --- 1. MESH_CLIPPING_INTERPENETRATION ---
+    # Spatial hash AABB binning + exact Moller-Trumbore triangle interior intersection
+    n_tris = tri_arr.shape[0]
+    p_ids = (
+        np.asarray(part_ids, dtype=np.int32).reshape(-1)
+        if (part_ids is not None and len(part_ids) == n_tris)
+        else np.zeros(n_tris, dtype=np.int32)
+    )
+    face_y_cut = float(mn[1] + 0.78 * h_y)
+    in_face_band = tri_centers[:, 1] >= face_y_cut
+
+    max_eval_tris = 4000
+    if n_tris > max_eval_tris:
+        if is_char and np.any(in_face_band):
+            face_idx = np.where(in_face_band)[0]
+            other_idx = np.where(~in_face_band)[0]
+            keep_face = face_idx[:: max(1, face_idx.size // 2000)]
+            rem = max(500, max_eval_tris - keep_face.size)
+            keep_other = other_idx[:: max(1, other_idx.size // rem)] if other_idx.size > 0 else np.array([], dtype=np.int32)
+            eval_idx = np.concatenate([keep_face, keep_other])
+        else:
+            eval_idx = np.arange(0, n_tris, max(1, n_tris // max_eval_tris))
+    else:
+        eval_idx = np.arange(n_tris)
+
+    l01 = np.linalg.norm(e01, axis=1)
+    l12 = np.linalg.norm(e12, axis=1)
+    l20 = np.linalg.norm(e20, axis=1)
+    med_edge = float(np.median(l01[l01 > 1e-6])) if np.any(l01 > 1e-6) else float(np.linalg.norm(extent) * 0.05)
+    cell_size = max(med_edge * 2.5, float(np.linalg.norm(extent)) / 40.0, 1e-3)
+
+    t_min_all = np.minimum(np.minimum(v0[eval_idx], v1[eval_idx]), v2[eval_idx])
+    t_max_all = np.maximum(np.maximum(v0[eval_idx], v1[eval_idx]), v2[eval_idx])
+    c_min = np.floor((t_min_all - mn) / cell_size).astype(np.int32)
+    c_max = np.floor((t_max_all - mn) / cell_size).astype(np.int32)
+
+    buckets: dict[tuple[int, int, int], list[int]] = {}
+    for local_i in range(eval_idx.size):
+        x0, y0, z0 = int(c_min[local_i, 0]), int(c_min[local_i, 1]), int(c_min[local_i, 2])
+        x1, y1, z1 = int(c_max[local_i, 0]), int(c_max[local_i, 1]), int(c_max[local_i, 2])
+        # Cap giant spanning triangles to at most 4x4x4 cells to keep runtime O(N)
+        if (x1 - x0 + 1) * (y1 - y0 + 1) * (z1 - z0 + 1) > 64:
+            cx_b = (x0 + x1) // 2
+            cy_b = (y0 + y1) // 2
+            cz_b = (z0 + z1) // 2
+            x0, x1 = cx_b - 1, cx_b + 1
+            y0, y1 = cy_b - 1, cy_b + 1
+            z0, z1 = cz_b - 1, cz_b + 1
+        for bx in range(x0, x1 + 1):
+            for by in range(y0, y1 + 1):
+                for bz in range(z0, z1 + 1):
+                    buckets.setdefault((bx, by, bz), []).append(local_i)
+
+    tested_pairs: set[tuple[int, int]] = set()
+    clipping_pairs = 0
+    cross_part_pairs = 0
+    face_clipping_pairs = 0
+    max_pair_tests = 25000
+    pair_tests = 0
+
+    for cell_tris in buckets.values():
+        if len(cell_tris) < 2 or len(cell_tris) > 64:
+            continue
+        for ia in range(len(cell_tris)):
+            la = cell_tris[ia]
+            ga = int(eval_idx[la])
+            if areas[ga] <= 1e-8:
+                continue
+            wa0, wa1, wa2 = int(t_w[ga, 0]), int(t_w[ga, 1]), int(t_w[ga, 2])
+            for ib in range(ia + 1, len(cell_tris)):
+                lb = cell_tris[ib]
+                pair_key = (la, lb) if la < lb else (lb, la)
+                if pair_key in tested_pairs:
+                    continue
+                tested_pairs.add(pair_key)
+                gb = int(eval_idx[lb])
+                if areas[gb] <= 1e-8:
+                    continue
+                # Skip adjacent triangles sharing any welded vertex
+                wb0, wb1, wb2 = int(t_w[gb, 0]), int(t_w[gb, 1]), int(t_w[gb, 2])
+                if (
+                    wa0 == wb0 or wa0 == wb1 or wa0 == wb2
+                    or wa1 == wb0 or wa1 == wb1 or wa1 == wb2
+                    or wa2 == wb0 or wa2 == wb1 or wa2 == wb2
+                ):
+                    continue
+                # Fast AABB overlap reject
+                if (
+                    t_max_all[la, 0] < t_min_all[lb, 0] or t_max_all[lb, 0] < t_min_all[la, 0]
+                    or t_max_all[la, 1] < t_min_all[lb, 1] or t_max_all[lb, 1] < t_min_all[la, 1]
+                    or t_max_all[la, 2] < t_min_all[lb, 2] or t_max_all[lb, 2] < t_min_all[la, 2]
+                ):
+                    continue
+                pair_tests += 1
+                if pair_tests > max_pair_tests:
+                    break
+                ta_v = np.stack([v0[ga], v1[ga], v2[ga]], axis=0)
+                tb_v = np.stack([v0[gb], v1[gb], v2[gb]], axis=0)
+                if _triangles_clip_each_other(ta_v, tb_v):
+                    clipping_pairs += 1
+                    if p_ids[ga] != p_ids[gb]:
+                        cross_part_pairs += 1
+                    if is_char and (in_face_band[ga] or in_face_band[gb]):
+                        face_clipping_pairs += 1
+            if pair_tests > max_pair_tests:
+                break
+        if pair_tests > max_pair_tests:
+            break
+
+    clipping_ratio = clipping_pairs / float(max(1, eval_idx.size))
+    face_clip_ok = (not is_char) or (face_clipping_pairs <= max_face_clipping_pairs)
+    clip_ok = (clipping_ratio <= max_clipping_ratio) and face_clip_ok
+    r_clip = _clamp01(1.0 - clipping_ratio / max(max_clipping_ratio * 2.5, 0.005))
+    if not face_clip_ok:
+        r_clip = min(r_clip, _clamp01(0.4 - 0.1 * face_clipping_pairs))
+    chk_clip = _make_check(
+        "MESH_CLIPPING_INTERPENETRATION",
+        clip_ok,
+        r_clip,
+        f"Mesh clipping ratio={clipping_ratio:.5f} ({clipping_pairs} pairs, cross_part={cross_part_pairs}, face_zone={face_clipping_pairs})",
+        actual={
+            "clipping_ratio": round(clipping_ratio, 6),
+            "intersecting_pairs": clipping_pairs,
+            "cross_part_pairs": cross_part_pairs,
+            "face_region_clipping_pairs": face_clipping_pairs,
+            "evaluated_tris": int(eval_idx.size),
+        },
+        limit={
+            "max_clipping_ratio": max_clipping_ratio,
+            "max_face_clipping_pairs": max_face_clipping_pairs if is_char else None,
+        },
+        paper="Static 3D Geometric Precision Oracle",
+    )
+
+    # --- 2. MESH_GEOMETRIC_DISTORTION_MANIFOLD ---
+    edge_pairs = np.vstack(
+        [
+            np.sort(t_w[:, [0, 1]], axis=1),
+            np.sort(t_w[:, [1, 2]], axis=1),
+            np.sort(t_w[:, [2, 0]], axis=1),
+        ]
+    )
+    edge_pairs = edge_pairs[edge_pairs[:, 0] != edge_pairs[:, 1]]
+    if edge_pairs.shape[0] > 0:
+        uniq_e, edge_counts = np.unique(edge_pairs, axis=0, return_counts=True)
+        total_unique_edges = int(uniq_e.shape[0])
+        non_manifold_edges = int(np.sum(edge_counts > 2))
+        open_boundary_edges = int(np.sum(edge_counts == 1))
+    else:
+        total_unique_edges = 0
+        non_manifold_edges = 0
+        open_boundary_edges = 0
+
+    nm_ratio = non_manifold_edges / float(max(1, total_unique_edges))
+    ob_ratio = open_boundary_edges / float(max(1, total_unique_edges))
+
+    perim = l01 + l12 + l20
+    longest = np.maximum(np.maximum(l01, l12), l20)
+    degen_mask = areas <= 1e-8
+    aspect = (longest * perim) / np.maximum(4.0 * math.sqrt(3.0) * areas, 1e-12)
+    sliver_mask = (~degen_mask) & (aspect > max_aspect_ratio)
+    degen_count = int(np.sum(degen_mask))
+    sliver_count = int(np.sum(sliver_mask))
+    distortion_ratio = (degen_count + sliver_count) / float(max(1, n_tris))
+    p99_aspect = float(np.percentile(aspect[~degen_mask], 99.0)) if np.any(~degen_mask) else 999.0
+
+    manifold_dist_ok = (
+        (nm_ratio <= max_non_manifold_ratio)
+        and (ob_ratio <= max_open_boundary_ratio)
+        and (distortion_ratio <= max_distortion_ratio)
+    )
+    r_nm = _clamp01(1.0 - nm_ratio / max(max_non_manifold_ratio * 2.5, 0.005))
+    r_ob = _clamp01(1.0 - ob_ratio / max(max_open_boundary_ratio * 2.5, 0.01))
+    r_dist = _clamp01(1.0 - distortion_ratio / max(max_distortion_ratio * 2.5, 0.02))
+    r_manifold_dist = _clamp01(0.40 * r_nm + 0.30 * r_ob + 0.30 * r_dist)
+    chk_manifold = _make_check(
+        "MESH_GEOMETRIC_DISTORTION_MANIFOLD",
+        manifold_dist_ok,
+        r_manifold_dist,
+        f"Manifold/distortion: non_manifold={non_manifold_edges} ({nm_ratio:.4f}), open={open_boundary_edges} ({ob_ratio:.4f}), distorted={degen_count + sliver_count} ({distortion_ratio:.4f}, p99_ar={p99_aspect:.2f})",
+        actual={
+            "non_manifold_edges": non_manifold_edges,
+            "non_manifold_ratio": round(nm_ratio, 5),
+            "open_boundary_edges": open_boundary_edges,
+            "open_boundary_ratio": round(ob_ratio, 5),
+            "degenerate_tris": degen_count,
+            "sliver_tris": sliver_count,
+            "distortion_ratio": round(distortion_ratio, 5),
+            "p99_aspect_ratio": round(p99_aspect, 3),
+        },
+        limit={
+            "max_non_manifold_edge_ratio": max_non_manifold_ratio,
+            "max_open_boundary_edge_ratio": max_open_boundary_ratio,
+            "max_distortion_ratio": max_distortion_ratio,
+            "max_triangle_aspect_ratio": max_aspect_ratio,
+        },
+        paper="Static 3D Geometric Precision Oracle",
+    )
+
+    # --- 3. MESH_ORIENTATION_ALIGNMENT ---
+    # Upright (+Y up), canonical +Z forward, and bilateral +X symmetry
+    if is_char:
+        # Standing character must have height (+Y) dominate depth (+Z) and not be rotated sideways (+X facing)
+        upright_ratio = h_y / max(d_z, 1e-4)
+        upright_score = _clamp01((upright_ratio - 1.0) / 0.8) if upright_ratio < 1.8 else 1.0
+        # Sideways rotation check: in canonical A-pose +Z forward, shoulder/arm width (X) > torso depth (Z)
+        aspect_xz_score = _clamp01(w_x / max(d_z * 1.05, 1e-4))
+        # Forward +Z check: front-facing upper-body/head/foot protrusion along +Z vs -Z
+        mid_z = 0.5 * float(mn[2] + mx[2])
+        head_verts = verts[verts[:, 1] >= mn[1] + 0.78 * h_y]
+        foot_verts = verts[verts[:, 1] <= mn[1] + 0.14 * h_y]
+        z_protrude_bias = 0.0
+        z_samples = 0
+        for band_v in (head_verts, foot_verts):
+            if band_v.shape[0] >= 4:
+                pos_z_ext = float(np.percentile(band_v[:, 2], 95.0)) - mid_z
+                neg_z_ext = mid_z - float(np.percentile(band_v[:, 2], 5.0))
+                z_protrude_bias += (pos_z_ext - neg_z_ext) / max(d_z, 1e-4)
+                z_samples += 1
+        # Allow symmetric/neutral meshes (>= -0.04) to pass; penalize clear -Z backwards-facing meshes
+        if z_samples > 0:
+            mean_bias = z_protrude_bias / float(z_samples)
+            fwd_z_score = 1.0 if mean_bias >= -0.04 else _clamp01(1.0 + (mean_bias + 0.04) * 3.0)
+        else:
+            fwd_z_score = 1.0
+        forward_score = _clamp01(0.55 * aspect_xz_score + 0.45 * fwd_z_score)
+    else:
+        # Objects & environments: check upright Y extent sanity & X centering
+        upright_score = 1.0 if h_y >= 0.02 else _clamp01(h_y / 0.02)
+        forward_score = 1.0
+
+    # Bilateral X symmetry + centering
+    center_offset_x = abs(mid_x) / max(w_x, 0.1)
+    center_score = _clamp01(1.0 - max(0.0, center_offset_x - 0.05) * 2.5)
+    sym_score = 1.0
+    if eff_sym == "bilateral_x" and verts.shape[0] >= 8:
+        v_step = max(1, verts.shape[0] // 512)
+        v_sub = verts[::v_step]
+        v_mir = v_sub.copy()
+        v_mir[:, 0] = 2.0 * mid_x - v_mir[:, 0]
+        # Nearest distance from mirrored vertices back to original sampled surface
+        d_mat = np.linalg.norm(v_mir[:, None, :] - v_sub[None, :, :], axis=2)
+        med_sym_err = float(np.median(d_mat.min(axis=1)))
+        sym_err_norm = med_sym_err / max(w_x, 1e-4)
+        sym_score = _clamp01(1.0 - max(0.0, sym_err_norm - 0.03) / 0.25)
+
+    r_orient = _clamp01(0.40 * upright_score + 0.30 * forward_score + 0.15 * center_score + 0.15 * sym_score)
+    orient_ok = r_orient >= min_orientation
+    chk_orient = _make_check(
+        "MESH_ORIENTATION_ALIGNMENT",
+        orient_ok,
+        r_orient,
+        f"Orientation alignment R_orient={r_orient:.3f} >= {min_orientation:.2f} (upright={upright_score:.2f}, fwd_z={forward_score:.2f}, sym={sym_score:.2f})",
+        actual={
+            "R_orientation": round(r_orient, 4),
+            "upright_score": round(upright_score, 4),
+            "forward_z_score": round(forward_score, 4),
+            "center_x_score": round(center_score, 4),
+            "bilateral_symmetry_score": round(sym_score, 4),
+            "extent_yup": [round(w_x, 4), round(h_y, 4), round(d_z, 4)],
+        },
+        limit=min_orientation,
+        paper="Static 3D Geometric Precision Oracle",
+    )
+
+    # --- 4. MESH_FEATURE_PROMINENCE ---
+    # Measure interior dihedral angle prominence globally and in the character head/face band
+    tri_edge_tri: dict[tuple[int, int], list[int]] = {}
+    for ti in range(n_tris):
+        if areas[ti] <= 1e-8:
+            continue
+        a, b, c = int(t_w[ti, 0]), int(t_w[ti, 1]), int(t_w[ti, 2])
+        for u, v in ((a, b), (b, c), (c, a)):
+            if u == v:
+                continue
+            ek = (u, v) if u < v else (v, u)
+            lst = tri_edge_tri.get(ek)
+            if lst is None:
+                tri_edge_tri[ek] = [ti]
+            elif len(lst) < 3:
+                lst.append(ti)
+
+    global_dihedrals: list[float] = []
+    hero_dihedrals: list[float] = []
+    for ek, t_list in tri_edge_tri.items():
+        if len(t_list) != 2:
+            continue
+        t0, t1 = t_list[0], t_list[1]
+        dot_val = float(np.clip(np.dot(tri_normals[t0], tri_normals[t1]), -1.0, 1.0))
+        ang_deg = math.degrees(math.acos(dot_val))
+        global_dihedrals.append(ang_deg)
+        if is_char and (in_face_band[t0] or in_face_band[t1]):
+            hero_dihedrals.append(ang_deg)
+
+    if global_dihedrals:
+        g_arr = np.asarray(global_dihedrals, dtype=np.float64)
+        p90_dih = float(np.percentile(g_arr, 90.0))
+        std_dih = float(np.std(g_arr))
+        # Crisp features produce meaningful dihedral relief (>= 22 deg p90 & non-uniform curvature std >= 6 deg)
+        # while pure smooth balls have uniform low dihedrals (std ~ 0-3 deg) and bare cubes have 0/90 only.
+        p90_score = _clamp01(p90_dih / 35.0)
+        var_score = _clamp01(std_dih / 12.0)
+        global_feat_score = _clamp01(0.60 * p90_score + 0.40 * var_score)
+    else:
+        p90_dih = 0.0
+        std_dih = 0.0
+        global_feat_score = 0.0
+
+    hero_p90_dih = p90_dih
+    hero_feat_score = global_feat_score
+    if is_char:
+        if len(hero_dihedrals) >= 6:
+            h_arr = np.asarray(hero_dihedrals, dtype=np.float64)
+            hero_p90_dih = float(np.percentile(h_arr, 90.0))
+            hero_std_dih = float(np.std(h_arr))
+            hero_feat_score = _clamp01(0.55 * _clamp01(hero_p90_dih / 30.0) + 0.45 * _clamp01(hero_std_dih / 10.0))
+        else:
+            hero_p90_dih = 0.0
+            hero_feat_score = 0.0
+
+    # Silhouette richness: penalize completely featureless primitive boxes/spheres on hero meshes
+    # Measure radial distance variation from centroid (normalized by diag)
+    centroid = verts.mean(axis=0)
+    radii = np.linalg.norm(verts - centroid[None, :], axis=1)
+    r_cv = float(np.std(radii) / max(float(np.mean(radii)), 1e-6))
+    # Smooth sphere has r_cv ~ 0.0; well-sculpted objects/characters have r_cv >= 0.14
+    sil_score = _clamp01(r_cv / 0.18)
+
+    if is_char:
+        r_feat = _clamp01(0.35 * global_feat_score + 0.45 * hero_feat_score + 0.20 * sil_score)
+    else:
+        r_feat = _clamp01(0.70 * global_feat_score + 0.30 * sil_score)
+
+    feat_ok = r_feat >= min_feature_prominence
+    chk_feat = _make_check(
+        "MESH_FEATURE_PROMINENCE",
+        feat_ok,
+        r_feat,
+        f"Feature prominence R_feat={r_feat:.3f} >= {min_feature_prominence:.2f} (p90_dih={p90_dih:.1f}deg, hero_p90={hero_p90_dih:.1f}deg, radial_cv={r_cv:.3f})",
+        actual={
+            "R_feature_prominence": round(r_feat, 4),
+            "global_feature_score": round(global_feat_score, 4),
+            "hero_region_feature_score": round(hero_feat_score, 4),
+            "p90_dihedral_deg": round(p90_dih, 2),
+            "std_dihedral_deg": round(std_dih, 2),
+            "hero_p90_dihedral_deg": round(hero_p90_dih, 2),
+            "silhouette_radial_cv": round(r_cv, 4),
+        },
+        limit=min_feature_prominence,
+        paper="Static 3D Geometric Precision Oracle",
+    )
+
+    geom_prec_reward = _clamp01(
+        0.30 * r_clip + 0.30 * r_manifold_dist + 0.20 * r_orient + 0.20 * r_feat
+    )
+    return {
+        "checks": [chk_clip, chk_manifold, chk_orient, chk_feat],
+        "rewards": {
+            "R_clipping": round(r_clip, 4),
+            "R_manifold_distortion": round(r_manifold_dist, 4),
+            "R_orientation": round(r_orient, 4),
+            "R_feature_prominence": round(r_feat, 4),
+            "geometric_precision_reward": round(geom_prec_reward, 4),
+        },
+    }
+
+
+# ---------------------------------------------------------------------------
 # 3. TRELLIS.2 / PartUV / StableDelight Mesh, Face UV & Texture Oracle
 # ---------------------------------------------------------------------------
 
@@ -733,6 +1251,8 @@ def evaluate_mesh_and_texture_rewards(
     *,
     category: str = "prop",
     rig_archetype: str | None = None,
+    part_ids: np.ndarray | None = None,
+    symmetry_mode: str | None = None,
     material_roughnesses: Sequence[float] | None = None,
     albedo_rgb_samples: np.ndarray | None = None,
     face_skin_rgb: np.ndarray | None = None,
@@ -972,13 +1492,33 @@ def evaluate_mesh_and_texture_rewards(
                     )
                 )
 
-    coarse_geom_reward = _clamp01(0.60 * r_sep + 0.40 * r_seam)
+    # --- E. Static 3D Geometric Precision Evals (clipping, manifold/distortion, orientation, features) ---
+    geom_prec_res = evaluate_geometric_precision_rewards(
+        verts,
+        tri_arr,
+        category=category,
+        rig_archetype=rig_archetype,
+        part_ids=part_ids,
+        symmetry_mode=symmetry_mode,
+        thresholds=thresholds,
+    )
+    checks.extend(geom_prec_res["checks"])
+    gp_r = geom_prec_res["rewards"]
+
+    coarse_geom_reward = _clamp01(
+        0.30 * r_sep + 0.20 * r_seam + 0.50 * float(gp_r["geometric_precision_reward"])
+    )
     fine_tex_reward = _clamp01(0.40 * r_face_uv + 0.20 * r_delight + 0.15 * r_rough + 0.25 * r_skin_cohesion)
     return {
         "checks": checks,
         "rewards": {
             "R_limb_separation": round(r_sep, 4),
             "R_open_boundary_seams": round(r_seam, 4),
+            "R_clipping": gp_r["R_clipping"],
+            "R_manifold_distortion": gp_r["R_manifold_distortion"],
+            "R_orientation": gp_r["R_orientation"],
+            "R_feature_prominence": gp_r["R_feature_prominence"],
+            "geometric_precision_reward": gp_r["geometric_precision_reward"],
             "R_face_texel_ratio": round(r_face_uv, 4),
             "R_albedo_delight": round(r_delight, 4),
             "R_roughness_spread": round(r_rough, 4),

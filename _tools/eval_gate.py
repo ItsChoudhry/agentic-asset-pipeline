@@ -21,6 +21,11 @@ from pathlib import Path
 GEN_OWNED_RULES = {
     "MESH_NON_EMPTY",
     "MESH_LIMB_SEPARATION",
+    "MESH_OPEN_BOUNDARY_SEAMS",
+    "MESH_CLIPPING_INTERPENETRATION",
+    "MESH_GEOMETRIC_DISTORTION_MANIFOLD",
+    "MESH_ORIENTATION_ALIGNMENT",
+    "MESH_FEATURE_PROMINENCE",
     "RIG_SINGLE_SKIN",
     "RIG_BONE_BUDGET",
     "RIG_BONE_NAMES_RAYLIB",
@@ -466,6 +471,29 @@ def main(argv: list[str] | None = None) -> int:
             fh.write(json.dumps(cal_entry) + "\n")
 
     id_label = "scene" if mode == "scene" else "asset"
+    feedback_rel = None
+    if mode == "asset":
+        try:
+            sys.path.insert(0, str(Path(__file__).resolve().parent))
+            import eval_feedback  # noqa: E402
+
+            asset_category = str(ctx_fm.get("category") or (metrics.get("category") if isinstance(metrics, dict) else "object"))
+            fb_path = eval_feedback.emit_from_asset_dir(
+                asset_dir,
+                asset_id=target_id,
+                category=asset_category,
+                profile=profile,
+                attempt=attempt,
+                passed=final_pass,
+                route_on_fail=route_on_fail,
+                metrics=metrics if isinstance(metrics, dict) else None,
+                failed_visual_criteria=failed_criteria,
+                root=root,
+            )
+            feedback_rel = fb_path.relative_to(asset_dir).as_posix()
+        except Exception as exc:
+            print(f"warning: failed to emit feedback_loop.json: {exc}", file=sys.stderr)
+
     check_body = [
         first_line,
         "",
@@ -476,6 +504,8 @@ def main(argv: list[str] | None = None) -> int:
         f"- override: {str(override).lower()}",
         f"- route_on_fail: {route_on_fail}",
     ]
+    if feedback_rel:
+        check_body.append(f"- feedback_json: {feedback_rel}")
     if mode == "clip":
         check_body.insert(3, f"- clip: {args.clip}")
     check_path.write_text("\n".join(check_body) + "\n", encoding="utf-8", newline="\n")

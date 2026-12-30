@@ -42,10 +42,10 @@ Use this lane for **high-fidelity organic characters, creatures, and detailed sc
    *(Use `--rig none --sockets none` for static props; adjust `--yaw-deg 90|-90|180` if the raw sculpt is not facing `+Z` forward.)*
 3. **Inspect & gate `02_generate`** via `_tools/blender/inspect_raw.py` as usual, then continue directly into `03_normalize` -> `04_eval` (checking `rig_eval_sheet.png` joint alignment, Row 4 1:1 Face/Hair close-ups, and `rlvr_rewards` in `metrics.json`!) -> `05_export`.
 
-## v2 Modular Character, Neural Rig & Motion Tools (RLVR-Gated)
+## v2 Modular Character & Neural Rig/Skin Tools (RLVR-Gated)
 
-For `high-poly` anime/organic characters where `MESH_LIMB_SEPARATION`, `TEX_FACE_TEXEL_RATIO`, or `SkinTokens` rig gates fail on a single full-body pass:
+For `high-poly` hero characters & sculpted objects where `MESH_CLIPPING_INTERPENETRATION`, `MESH_GEOMETRIC_DISTORTION_MANIFOLD`, `MESH_ORIENTATION_ALIGNMENT`, `MESH_FEATURE_PROMINENCE`, `MESH_LIMB_SEPARATION`, `TEX_FACE_TEXEL_RATIO`, or `SkinTokens` rig gates fail on a single pass:
+- **Mandatory JSON Feedback Pass**: Pass `--feedback-json assets/<id>/04_eval/feedback_loop.json` (or auto-discovered by `_tools/gen3d_client.py`) so failed eval rules programmatically modify prompts and bump `octree_resolution` / repair flags in `02_generate/applied_feedback.json`.
 - **O-Voxel Open-Surface Sculpt (`L4`/`A100` ≥24GB)**: `_tools/colab/run_trellis2_job.py` (`microsoft/TRELLIS.2`, MIT, native PBR + open surfaces for capes/spiky hair).
 - **Modular Head+Hair + Body Assembly (`0 CU` Blender)**: `_tools/blender/assemble_modular_char.py` stitches a dedicated high-res Head+Hair onto a cape-free Body, relieves SDF thigh webbing (`--carve-thigh-gap`), packs **3×+ Face UV texel density**, splits PBR material slots (`mat_face`/`mat_hair`/`mat_cloth`/`mat_metal`), and applies **Anime Sphere Normal Transfer**.
-- **Neural Auto-Rigging (`T4`+)**: `_tools/rig_client.py --engine mia|unirig|skintokens` (`Make-It-Animatable` MIT `<1s` humanoid + fingers; `UniRig`/`SkinTokens` for creatures/cloth chains).
-- **Colab Motion & Retargeting (`T4`+)**: `_tools/motion_client.py --engine gvhmr|hymotion|momask --seeds 42,108,777` (with RLVR Best-of-N selection) → `_tools/blender/retarget_motion.py --lock-feet --bake-secondary`.
+- **Neural Auto-Rigging & Skinning (`T4`+)**: `_tools/rig_client.py --engine mia|unirig|skintokens` (`Make-It-Animatable` MIT `<1s` humanoid + fingers; `UniRig`/`SkinTokens` for creatures/cloth chains). *(Animation/motion generation is abandoned and archived in `abandoned-animation-pipeline/`.)*

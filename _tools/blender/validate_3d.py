@@ -1173,12 +1173,13 @@ def main(argv: list[str] | None = None) -> int:
 
         all_verts_yup: list[list[float]] = []
         all_tris: list[list[int]] = []
+        all_part_ids: list[int] = []
         all_edges: list[list[int]] = []
         all_uvs: list[list[float]] = []
         has_all_uvs = True
         v_offset = 0
 
-        for m_obj in meshes:
+        for obj_idx, m_obj in enumerate(meshes):
             me = m_obj.data
             if me is None or len(me.vertices) == 0:
                 continue
@@ -1197,6 +1198,7 @@ def main(argv: list[str] | None = None) -> int:
             for lt in me.loop_triangles:
                 vi0, vi1, vi2 = int(lt.vertices[0]), int(lt.vertices[1]), int(lt.vertices[2])
                 all_tris.append([v_offset + vi0, v_offset + vi1, v_offset + vi2])
+                all_part_ids.append(obj_idx * 100 + int(lt.material_index))
                 if uv_layer is not None:
                     for k_l, l_idx in enumerate(lt.loops):
                         vi_local = int(lt.vertices[k_l])
@@ -1207,6 +1209,7 @@ def main(argv: list[str] | None = None) -> int:
 
         verts_np = np.asarray(all_verts_yup, dtype=np.float64) if all_verts_yup else np.zeros((0, 3))
         tris_np = np.asarray(all_tris, dtype=np.int32) if all_tris else np.zeros((0, 3), dtype=np.int32)
+        part_ids_np = np.asarray(all_part_ids, dtype=np.int32) if all_part_ids else None
         edges_np = np.asarray(all_edges, dtype=np.int32) if all_edges else np.zeros((0, 2), dtype=np.int32)
         uvs_np = np.asarray(all_uvs, dtype=np.float64) if (has_all_uvs and len(all_uvs) == len(all_verts_yup)) else None
 
@@ -1265,12 +1268,18 @@ def main(argv: list[str] | None = None) -> int:
         albedo_np = np.concatenate(albedo_samples, axis=0) if albedo_samples else None
         face_rgb_np = np.concatenate(face_skin_samples, axis=0) if face_skin_samples else None
         body_rgb_np = np.concatenate(body_skin_samples, axis=0) if body_skin_samples else None
+        gen_profiles_cfg = profile.get("generation_profiles", {})
+        cat_gp_key = "object" if category == "prop" else category
+        cat_gp_cfg = gen_profiles_cfg.get(cat_gp_key) or gen_profiles_cfg.get(category) or {}
+        sym_mode = str(cat_gp_cfg.get("symmetry_mode") or "") or None
         mt_res = rlvr_rewards.evaluate_mesh_and_texture_rewards(
             verts_np,
             tris_np,
             uvs_np,
             category=category,
             rig_archetype=rig_archetype,
+            part_ids=part_ids_np,
+            symmetry_mode=sym_mode,
             material_roughnesses=mat_roughnesses,
             albedo_rgb_samples=albedo_np,
             face_skin_rgb=face_rgb_np,
@@ -1278,6 +1287,11 @@ def main(argv: list[str] | None = None) -> int:
             thresholds=rlvr_cfg,
         )
         rlvr_detail["mesh_texture"] = mt_res["rewards"]
+        rlvr_detail["geometric_precision"] = {
+            k: mt_res["rewards"][k]
+            for k in ("R_clipping", "R_manifold_distortion", "R_orientation", "R_feature_prominence", "geometric_precision_reward")
+            if k in mt_res["rewards"]
+        }
         coarse_geom_r = float(mt_res["rewards"]["coarse_geometry_reward"])
         fine_tex_r = float(mt_res["rewards"]["fine_texture_reward"])
         if enforce_rlvr:

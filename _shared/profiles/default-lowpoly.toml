@@ -1,6 +1,7 @@
 [profile]
 name = "default-lowpoly"
-description = "Stylized low-poly PBR profile tuned for C++ and Raylib 3D/2D games"
+tier = "modular-prop"
+description = "Stylized low-poly static 3D PBR profile tuned for C++ and Raylib 3D/2D games"
 
 [coordinate_system]
 up_axis = "+Y"
@@ -9,6 +10,14 @@ units = "meters"
 default_pivot = "bottom-center"
 
 [budgets_3d.prop]
+max_triangles = 1500
+max_materials = 2
+max_texture_size = 512
+require_power_of_two_textures = true
+dimension_tolerance_pct = 5.0
+max_bones = 32
+
+[budgets_3d.object]
 max_triangles = 1500
 max_materials = 2
 max_texture_size = 512
@@ -31,6 +40,74 @@ max_texture_size = 1024
 require_power_of_two_textures = true
 dimension_tolerance_pct = 5.0
 max_bones = 32
+
+[generation_profiles.character]
+asset_type = "character"
+tier = "stylized-lowpoly"
+default_lane = "local-bpy"
+sculpt_resolution = 256
+target_faces = 4500
+texture_size = 1024
+default_rig_archetype = "humanoid"
+rest_pose = "a_pose"
+symmetry_mode = "bilateral_x"
+canonical_facing = "+Z"
+require_rigging = true
+require_skinning = true
+prompt_modifiers = [
+  "stylized low-poly character in upright +Y up +Z forward symmetrical A-pose",
+  "clean faceted silhouette, zero hair-or-limb clipping, watertight manifold topology",
+]
+negative_modifiers = [
+  "clipping geometry",
+  "non-manifold open seams",
+  "sliver triangles",
+]
+
+[generation_profiles.environment]
+asset_type = "environment"
+tier = "stylized-lowpoly"
+default_lane = "local-bpy"
+sculpt_resolution = 256
+target_faces = 2800
+texture_size = 1024
+default_rig_archetype = "none"
+rest_pose = "rest"
+symmetry_mode = "modular_grid"
+canonical_facing = "+Z"
+require_rigging = false
+require_skinning = false
+prompt_modifiers = [
+  "stylized low-poly architectural/environment module with clean planes and grounded y=0 base",
+  "watertight closed manifold mesh with zero z-fighting",
+]
+negative_modifiers = [
+  "non-manifold edges",
+  "floating parts",
+  "clipping walls",
+]
+
+[generation_profiles.object]
+asset_type = "object"
+tier = "stylized-lowpoly"
+default_lane = "local-bpy"
+sculpt_resolution = 256
+target_faces = 1400
+texture_size = 512
+default_rig_archetype = "none"
+rest_pose = "rest"
+symmetry_mode = "bilateral_x"
+canonical_facing = "+Z"
+require_rigging = false
+require_skinning = false
+prompt_modifiers = [
+  "stylized low-poly prop with readable bevels, +Z forward orientation, and clean manifold mesh",
+]
+negative_modifiers = [
+  "self-intersecting faces",
+  "non-manifold holes",
+  "distorted thin slivers",
+]
 
 [raylib_gltf]
 format = "glb"
@@ -65,23 +142,6 @@ bake_socket_bones = false
 socket_bounds_margin_ratio = 0.30
 max_socket_name_len = 63
 
-[animations_3d]
-max_clips = 32
-max_clip_name_len = 31
-min_duration_sec = 0.05
-max_duration_sec = 30.0
-default_fps = 30
-allowed_fps = [12, 15, 24, 30, 60]
-allowed_interpolations = ["LINEAR", "STEP"]
-max_quat_norm_error = 0.001
-max_bone_scale_error = 0.001
-loop_pos_epsilon_m = 0.005
-loop_rot_epsilon_deg = 1.5
-loop_scale_epsilon = 0.001
-floor_penetration_tolerance_m = 0.03
-max_bounds_expansion_ratio = 3.5
-allow_non_skinned_node_anims = false
-
 [budgets_2d.sprite]
 max_width = 512
 max_height = 512
@@ -110,4 +170,18 @@ min_content_coverage = 0.05
 deterministic_must_pass_all = true
 visual_binary_checks_must_pass_all = true
 require_fresh_judge_context = true
+require_json_feedback_loop = true
+feedback_json_filename = "feedback_loop.json"
 max_iterations = 3
+
+[rlvr_gates]
+# Logged continuously as telemetry + JSON feedback; pass --strict-rlvr to enforce hard gates
+enforce = false
+max_clipping_ratio = 0.01
+max_face_clipping_pairs = 0
+max_non_manifold_edge_ratio = 0.01
+max_open_boundary_edge_ratio = 0.02
+max_distortion_ratio = 0.03
+max_triangle_aspect_ratio = 14.0
+min_orientation_alignment = 0.65
+min_feature_prominence = 0.30

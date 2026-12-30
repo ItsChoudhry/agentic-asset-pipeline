@@ -10,7 +10,7 @@ Every exported asset under `exports/<profile>/<id>/` ships:
 | Field | 3D Value | 2D Value | Notes |
 |---|---|---|---|
 | `schema_version` | `"1.0.0"` | `"1.0.0"` | Exact schema version |
-| `id`, `kind`, `category`, `profile`, `version` | `3d`, `prop\|character\|environment` | `2d`, `sprite\|tile\|ui` | Matches asset `CONTEXT.md` |
+| `id`, `kind`, `category`, `profile`, `version` | `3d`, `character\|environment\|object\|prop` | `2d`, `sprite\|tile\|ui` | Matches asset `CONTEXT.md` |
 | `file`, `sha256`, `preview` | `<id>.glb`, hex64, `preview.png` | `<id>.png`, hex64, `preview.png` | `sha256` verified on export |
 | `coordinate_system` | `{up:"+Y", forward:"+Z", units:"meters", pivot}` | `null` | Raylib world basis |
 | `bounds` | `{min:[x,y,z], max:[x,y,z], size:[x,y,z]}` | `null` | World AABB in meters |
@@ -19,15 +19,13 @@ Every exported asset under `exports/<profile>/<id>/` ships:
 | `tags` | `string[]` | `string[]` | Search/pack metadata |
 | `extensions` | `{rig: null\|obj, animations: [], lods: [], sockets: []}` | same | Rig, animation, socket & LOD hooks |
 
-## `extensions.rig`, `extensions.animations[]` & `extensions.sockets[]`
+## `extensions.rig` & `extensions.sockets[]`
 
-See [3d-rig-socket-rules.md](3d-rig-socket-rules.md), [3d-anim-rules.md](3d-anim-rules.md), and [asset-manifest.schema.json](../schemas/asset-manifest.schema.json) for full field definitions, animation constraints, and Raylib socket mating math.
+See [3d-rig-socket-rules.md](3d-rig-socket-rules.md) and [asset-manifest.schema.json](../schemas/asset-manifest.schema.json) for full field definitions and Raylib socket mating math. *(The animation and multi-asset scene pipeline is deprecated and archived in `abandoned-animation-pipeline/`; static exports keep `extensions.animations: []`.)*
 
 - **Static un-socketed assets**: keep `extensions.rig: null`, `extensions.animations: []`, and `extensions.sockets: []`.
 - **Rigged assets**: `extensions.rig` records `archetype`, `rest_pose`, `bone_count`, `max_influences_per_vertex`, `root_bone`, `secondary_chains`, `foliage_mode`, `bake_socket_bones`, and `bones[]` (`name`, `index` matching `gltf.skins[0].joints` order, `parent`, `head_yup`, `tail_yup`). `foliage_vertex_wind` emits `bone_count: 0`, `root_bone: null`, `bones: []`, `max_influences_per_vertex: 0`.
-- **Animated assets**: `extensions.animations[]` records ordered clip descriptors matching embedded `gltf.animations[0..K-1]`: `name` (`1..31` ASCII `snake_case`), `index`, `duration_sec`, `fps`, `frame_count`, `loop`, `root_motion`, `root_motion_bone`, `root_motion_delta`, `preview` (`"anim_<clip>.gif"` or `null`), and normalized `events[]` (`name`, `t_norm` in `[0, 1]`, optional `t_sec`, `socket`, `payload`). Non-animated assets keep `extensions.animations: []`.
 - **Socketed assets**: `extensions.sockets[]` records each socket's `name`, `gltf_node` (`"socket_<name>"` or `null` when `socket_storage = "manifest_only"`), `type`, `mate_mode` (`"aligned"` | `"opposing"`), `handedness`, `parent_bone`, `model_bind` (`position`, `rotation_quat` `[x,y,z,w]`, `scale`), optional `bone_local`, `accepts`, `provides`, `snap_group`, `snap_roll_step_deg`, and `tags`.
-- **Multi-asset scenes**: Choreographed scenes under `exports/<profile>/scenes/<scene-id>/` emit `scene_manifest.json` conforming to [scene-manifest.schema.json](../schemas/scene-manifest.schema.json).
 
 ## C++/Raylib Loader Expectations
 
