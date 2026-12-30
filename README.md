@@ -1,12 +1,18 @@
-# Asset Factory
+# PolyForge
 
-A standalone, profile-driven **static 3D game-asset factory** producing Raylib-ready `.glb` models (mesh, sculpt, rig, skin, and sockets), 2D `.png` assets, and `manifest.json` exports — built locally in **Blender 5.3** and driven to quality by deterministic geometric/rigging evals, a fresh-context Vision Judge, and an automatic upstream send-back loop.
+**Eval-driven local 3D game-asset pipeline** that builds, rigs, validates, and exports engine-ready `.glb` characters, props, and modular environments (plus 2D `.png` assets and `manifest.json`) in **Blender 5.3** — with zero cloud GPU bills and zero broken exports.
+
+### Why use PolyForge?
+Use PolyForge when you want **cohesive, game-ready stylized 3D assets** (for Raylib, Godot, Bevy, or custom C/C++ engines) instead of raw, unrigged AI meshes that clip, float, or break in-engine:
+- **Verified before export:** Every asset must pass deterministic geometry, manifold, PBR, rig, stress-pose clipping, and perceptual likeness checks **plus** an isolated binary Vision Judge.
+- **Self-correcting send-back loop:** Failed checks write structured JSON feedback (`feedback_loop.json` + `kitchen_ticket.json`) straight back to the stage that owns the root cause (`01_brief`, `02_generate`, or `03_normalize`) so it fixes the asset and re-runs cleanly.
+- **Runs 100% locally:** Built for stylized `mid-poly` / `low-poly` PBR in local Blender 5.3 (`0` cloud credits required), with an optional Colab lane (`Hunyuan3D-2.1`) for `high-poly` sculpts.
 
 ---
 
 ## Showcase (`mid-poly` Stylized Pack — Built Locally in Blender 5.3)
 
-All three assets below were generated locally (`0` cloud GPU credits), evaluated against `01_brief/concept.png` by strict deterministic RLVR checks + an isolated binary Vision Judge, and iterated through the pipeline's send-back loop until every check passed:
+All three assets below were generated locally (`0` cloud GPU credits) from `01_brief/concept.png` sheets and iterated automatically through the send-back loop until 100% of deterministic RLVR checks and fresh Vision Judge criteria passed:
 
 | Asset | Category | Tris / Budget | Likeness | Deterministic Evals | Vision Judge | Iterations |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: |
@@ -26,9 +32,57 @@ All three assets below were generated locally (`0` cloud GPU credits), evaluated
 
 ---
 
-## What This Pipeline Is
+## Quick Start
 
-Asset Factory is an **Interpretable Context Methodology (ICM)** repository where each stage has its own small contract (`CONTEXT.md`), strict disk artifacts, and a hard verification gate (`check.md`):
+### 1. Install
+Requires **Python 3.12+**, [`uv`](https://docs.astral.sh/uv/), and **Blender 5.3+** on `PATH`.
+
+```bash
+git clone https://github.com/ItsChoudhry/polyforge.git
+cd polyforge
+uv sync
+uv run pytest -v
+```
+
+### 2. Use With an AI Coding Agent (Recommended)
+Open this repo in your coding agent (Antigravity, Claude Code, Codex, Cursor, etc.). The root [AGENTS.md](AGENTS.md) and [studio/CONTEXT.md](studio/CONTEXT.md) automatically route the agent through the full pipeline:
+
+1. Drop any reference screenshots or art into `references/` (gitignored).
+2. Prompt your agent: *"Use `studio/CONTEXT.md` to create a `mid-poly` medieval siege ram and a rigged goblin archer matching `references/`."*
+3. Approve the brief (`01_brief/check.md` = `pass`). The agent then runs `02_generate → 03_normalize → 04_eval` (looping via `kitchen_ticket.json` on any failed eval) and exports validated `.glb` + `manifest.json` packages into `exports/<profile>/<id>/`.
+
+### 3. Or Scaffold & Run Manually via CLI
+Create an asset record with any profile (`mid-poly`, `modular-prop`, `high-poly`, `default-lowpoly`, `raylib-retro`):
+
+```bash
+# Rigged character with equipment & mount sockets
+python3 -I _tools/new_asset.py goblin-archer --kind 3d --category character --profile mid-poly --rig humanoid_core --sockets hand_r,hand_l,head_top
+
+# Stylized prop / battlefield object
+python3 -I _tools/new_asset.py siege-ram --kind 3d --category object --profile mid-poly --sockets mount_base,fx_impact
+
+# Modular grid-snapped environment piece
+python3 -I _tools/new_asset.py castle-tower --kind 3d --category environment --profile mid-poly --sockets snap_east,snap_west,mount_top
+```
+
+Run through the 5 stages in `assets/<id>/` (full commands in [pipelines/3d-model/CONTEXT.md](pipelines/3d-model/CONTEXT.md)):
+1. **`01_brief/`** — Fill `prompt.md`, add `concept.png` / `inspos/`, set `01_brief/check.md` to `pass`.
+2. **`02_generate/`** — Build `raw.glb` (`local-bpy` or optional Colab `gen3d_client.py`), consume `kitchen_ticket.json` on retries via `python3 -I _tools/eval_feedback.py apply`, and run `_tools/blender/inspect_raw.py`.
+3. **`03_normalize/`** — Run `_tools/blender/normalize_3d.py` to enforce Raylib `+Y` up / `+Z` forward, bottom-center pivot, exact meter scale, outward normals, UVs, and POT embedded textures.
+4. **`04_eval/`** — Run `validate_3d.py --strict-rlvr`, `render_turntable.py`, `render_rig_eval.py`, `visual_likeness.py`, fresh Vision Judge (`visual_eval.md`), and `python3 -I _tools/eval_gate.py assets/<id>`.
+5. **`05_export/`** — Sign off in `05_export/check.md` and run `python3 -I _tools/export_asset.py assets/<id>` → `exports/<profile>/<id>/{<id>.glb, preview.png, manifest.json}`.
+
+Check progress and repo health anytime:
+```bash
+python3 -I _tools/status.py
+python3 -I _tools/links.py && python3 -I _tools/check_context_budget.py
+```
+
+---
+
+## How the Pipeline Works
+
+PolyForge is organized with **Interpretable Context Methodology (ICM)**: every stage has a tight `CONTEXT.md` contract, explicit disk artifacts, and a hard verification gate (`check.md`).
 
 ```text
 01_brief ──► 02_generate ──► 03_normalize ──► 04_eval ──► 05_export
@@ -38,9 +92,8 @@ Asset Factory is an **Interpretable Context Methodology (ICM)** repository where
      back to the owning stage to redo, then flow forward again
 ```
 
-- **No separate "repair" hack stage:** When `04_eval` (or `03_normalize`) finds a defect, it writes `04_eval/feedback_loop.json` and dispatches a `kitchen_ticket.json` directly to the stage that actually owns the root cause (`01_brief`, `02_generate`, or `03_normalize`). That stage fixes the asset and sends it back down the normal 5-stage line.
-- **No rubber-stamping:** Nothing exports until **100% of deterministic checks** AND **100% of binary Vision Judge criteria** (evaluated in a fresh context with zero access to the builder's transcript) pass.
-- **Profile-driven fidelity:** Every profile defines explicit `[budgets_3d.*]` and `[generation_profiles.{character,environment,object}]` rules so characters, props, and modular environments stay cohesive across a game pack.
+- **No separate "repair" hack stage:** Failures route directly back to whichever stage owns the root cause (`01_brief`, `02_generate`, or `03_normalize`), which redoes its own step and flows back down the normal 5-stage line.
+- **Profile-driven budgets & lanes:** Every profile defines `[budgets_3d.*]` and `[generation_profiles.{character,environment,object}]` rules so characters, props, and environments stay cohesive across a pack:
 
 | Profile | Tier | Default Lane | Char / Env / Obj Budgets | Best For |
 | :--- | :--- | :--- | :--- | :--- |
@@ -52,72 +105,29 @@ Asset Factory is an **Interpretable Context Methodology (ICM)** repository where
 
 ---
 
-## How to Use It
-
-### 1. Setup
-Requires **Python 3.12+**, [`uv`](https://docs.astral.sh/uv/), and **Blender 5.3+** on `PATH`.
-
-```bash
-git clone https://github.com/ItsChoudhry/asset_factory.git
-cd asset_factory
-uv sync
-uv run pytest -v
-```
-
-### 2. Scaffold an Asset (or Start via the Creative Director)
-Start conversationally with an agent at [studio/CONTEXT.md](studio/CONTEXT.md), or scaffold directly from the CLI:
-
-```bash
-# Rigged mid-poly character with equipment & mount sockets
-python3 -I _tools/new_asset.py goblin-archer --kind 3d --category character --profile mid-poly --rig humanoid_core --sockets hand_r,hand_l,head_top
-
-# Stylized siege prop / battlefield object
-python3 -I _tools/new_asset.py siege-ram --kind 3d --category object --profile mid-poly --sockets mount_base,fx_impact
-
-# Modular grid-snapped environment piece
-python3 -I _tools/new_asset.py castle-tower --kind 3d --category environment --profile mid-poly --sockets snap_east,snap_west,mount_top
-```
-
-### 3. Run the 5 Stages
-Each asset lives in `assets/<id>/` and advances strictly through [pipelines/3d-model/CONTEXT.md](pipelines/3d-model/CONTEXT.md):
-
-1. **`01_brief/`** — Lock `prompt.md`, reference images (`inspos/` / `concept.png`), scale/pivot, and write `pass` to `01_brief/check.md`.
-2. **`02_generate/`** — Build `raw.glb` (via local `bpy` script or optional Colab `gen3d_client.py`), consuming `02_generate/kitchen_ticket.json` on retries via `python3 -I _tools/eval_feedback.py apply`, and verify with `_tools/blender/inspect_raw.py`.
-3. **`03_normalize/`** — Run `_tools/blender/normalize_3d.py` to enforce Raylib `+Y` up / `+Z` forward, bottom-center pivot, exact meter scale, outward normals, UVs, and POT embedded textures into `normalized.glb`.
-4. **`04_eval/`** — Run deterministic validation (`validate_3d.py --strict-rlvr`), turntable + 1:1 close-up renders (`render_turntable.py`), rig/socket stress-pose sheet (`render_rig_eval.py`), perceptual likeness (`visual_likeness.py`), fresh-context Vision Judge (`visual_eval.md`), and `python3 -I _tools/eval_gate.py assets/<id>`.
-5. **`05_export/`** — Sign off in `05_export/check.md` and publish `exports/<profile>/<id>/{<id>.glb, preview.png, manifest.json}` via `python3 -I _tools/export_asset.py assets/<id>`.
-
-Check workspace health and asset progress anytime:
-```bash
-python3 -I _tools/status.py
-python3 -I _tools/links.py && python3 -I _tools/check_context_budget.py
-```
-
----
-
 ## Research & How It Works Under the Hood
 
-The evaluation and routing engine combines verifiable geometry/rigging checks inspired by recent 3D/rigging RLVR literature with hard lessons learned from real asset failures:
+PolyForge's verification stack combines verifiable geometry/rigging checks inspired by recent 3D/rigging RLVR papers with hard lessons learned from real asset failures:
 
 ### Verifiable Oracles (`_tools/rlvr_rewards.py` & `_tools/visual_likeness.py`)
 1. **Static Geometric Precision Oracle** (`validate_3d.py --strict-rlvr`):
-   - `MESH_CLIPPING_INTERPENETRATION` — spatial-hashed exact Möller–Trumbore triangle-triangle intersection checks with dedicated head/face-zone coverage (`0.60×` height band for chibi proportions, `0.76×` for humanoids) so hair/ear-into-helmet clipping is caught automatically.
+   - `MESH_CLIPPING_INTERPENETRATION` — spatial-hashed exact Möller–Trumbore triangle-triangle intersection checks with dedicated head/face-zone coverage (`0.60×` height band for chibi proportions, `0.76×` for humanoids) so hair/ear-into-helmet clipping fails automatically.
    - `MESH_GEOMETRIC_DISTORTION_MANIFOLD` — welded-topology checks for non-manifold edges (`>2` faces), open seams/holes, degenerate faces, and stretched sliver triangles.
-   - `MESH_ORIENTATION_ALIGNMENT` & `MESH_FEATURE_PROMINENCE` — canonical `+Y` up / `+Z` forward alignment, bilateral symmetry, and dihedral surface relief so melted blobs fail deterministically.
+   - `MESH_ORIENTATION_ALIGNMENT` & `MESH_FEATURE_PROMINENCE` — canonical `+Y` up / `+Z` forward alignment, bilateral symmetry, and dihedral relief checks so melted blobs fail deterministically.
 2. **Geometric Rigging & Stress-Pose Oracle** (*SkinTokens*, `arXiv:2602.04805` + live-run hardenings):
    - `RIG_BONE_CONTAINMENT` ($R_{vk}$), `RIG_VOLUMETRIC_COVERAGE` ($R_{vj}$), `RIG_BILATERAL_BLEED` ($R_{sc}$), and `RIG_STRESS_DEFORMATION` ($R_{mo}$ via vectorized LBS).
    - `RIG_HEAD_BONE_SPAN` — catches glTF 2.0 leaf-bone collapse where a short `neck` shrinks the re-imported `head` bone to a chin stub.
-   - `RIG_STRESS_CLIPPING` — runs cross-part triangle clipping on **posed** meshes across `arm_raise`, `stride_bend`, `deep_squat`, and `torso_twist`, catching thigh-through-skirt and inner-tunic-through-breastplate poke-through that bind-pose checks miss.
-3. **Coarse-vs-Fine Separation & Perceptual Likeness** (*AR3D-R1 / Hi-GRPO* & *TRELLIS.2*):
+   - `RIG_STRESS_CLIPPING` — runs cross-part triangle clipping on **posed** meshes across `arm_raise`, `stride_bend`, `deep_squat`, and `torso_twist`, catching thigh-through-skirt and inner-tunic-through-breastplate poke-through that rest-pose checks miss.
+3. **Coarse-vs-Fine Routing & Perceptual Likeness** (*AR3D-R1 / Hi-GRPO* & *TRELLIS.2*):
    - Separates coarse silhouette/topology defects (`02_generate`) from fine PBR/UV/normalization issues (`03_normalize`).
-   - Checks `TEX_ALBEDO_DELIGHT`, `MAT_ROUGHNESS_SPREAD`, and `VISUAL_LIKENESS_MATCH` (foreground Silhouette IoU + multi-scale HOG contour cosine + HSV color-palette similarity between `concept.png` and Front / 3/4 Hero turntable views).
+   - Enforces `TEX_ALBEDO_DELIGHT`, `MAT_ROUGHNESS_SPREAD`, and `VISUAL_LIKENESS_MATCH` (foreground Silhouette IoU + multi-scale HOG contour cosine + HSV color-palette similarity between `concept.png` and Front / 3/4 Hero turntable tiles).
 4. **Fresh-Context Binary Vision Judge (`_shared/evals/3d-rubric.md`)**:
-   - Evaluates `contact_sheet.png` (including mandatory **Row 4 `1:1 Face/Hair` close-ups** for characters) and `rig_eval_sheet.png` in an isolated context with critique-first binary pass/fail criteria (no 1–5 score averaging).
+   - Inspects `contact_sheet.png` (including mandatory **Row 4 `1:1 Face/Hair` close-ups** for characters) and `rig_eval_sheet.png` in an isolated context with critique-first binary pass/fail criteria (never 1–5 score averaging).
 
 ### Upstream Root-Cause Decision Engine (`_tools/eval_feedback.py`)
-Every failed check emits `04_eval/feedback_loop.json` (schema v1.2.0) and routes a `kitchen_ticket.json` using three deterministic rules:
+Every failure emits `04_eval/feedback_loop.json` (schema v1.2.0) and dispatches `kitchen_ticket.json` using three deterministic rules:
 1. **Upstream-First Precedence (`01_brief` < `02_generate` < `03_normalize`)** — fixes the earliest broken stage first.
-2. **Cross-Stage Root-Cause Inference** — late defects found in `03_normalize` or `04_eval` (such as broken raw topology or multi-armature skins) route directly back upstream.
+2. **Cross-Stage Root-Cause Inference** — late defects discovered in `03_normalize` or `04_eval` (such as broken raw topology or multi-armature skins) route straight back upstream.
 3. **Repeat-Failure Escalation** — consecutive failures tracked in `04_eval/feedback_history.jsonl` automatically escalate one stage upstream (`03_normalize` repeat → `02_generate`; `02_generate` repeat on silhouette/clipping/likeness → `01_brief`), and all tickets auto-clear on `pass`.
 
 > **Note on Animation Scope:** Earlier experiments with neural animation/motion capture (`MoMask`, PyTorch `GRPO+LoRA`, `Soft-IK`, and scene choreography) were formally deprecated after revealing visual clipping and sword/pose regression despite passing numeric checks. Those scripts, configs, and write-ups are archived in [`abandoned-animation-pipeline/`](abandoned-animation-pipeline/README.md) and are out of scope for active development.
