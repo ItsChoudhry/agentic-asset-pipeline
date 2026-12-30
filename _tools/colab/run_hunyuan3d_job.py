@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Remote Google AI Ultra Colab worker script for Asset Factory (`Hunyuan3D-2.1`).
+"""Remote Google AI Ultra Colab worker script for agentic-asset-pipeline (`Hunyuan3D-2.1`).
 
 Executed directly on a Colab GPU VM via `google-colab-cli`:
   colab exec -s af-gen3d -f _tools/colab/run_hunyuan3d_job.py --timeout 0 \

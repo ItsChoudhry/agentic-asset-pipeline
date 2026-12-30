@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://asset-factory.local/schemas/asset-manifest.schema.json",
+  "$id": "https://agentic-asset-pipeline.local/schemas/asset-manifest.schema.json",
   "title": "AssetManifest",
   "description": "Unified Raylib v1.0.0 export manifest for 3D and 2D assets",
   "type": "object",

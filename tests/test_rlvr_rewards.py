@@ -204,44 +204,6 @@ def test_skintokens_rig_rewards_catch_protruding_bleed_fallback_and_stretch() ->
     assert chk_s["RIG_STRESS_DEFORMATION"]["passed"] is False
 
 
-def test_hymotion_gvhmr_motion_rewards_pass_and_fail_cases() -> None:
-    T = 60
-    t = np.linspace(0.0, 2.0, T)
-    # Clean planted stance + gentle upper-body sway + locked 2H grip
-    foot_l = np.column_stack([np.full(T, 0.14), np.full(T, 0.02), np.zeros(T)])
-    foot_r = np.column_stack([np.full(T, -0.14), np.full(T, 0.02), np.zeros(T)])
-    hand_l = np.column_stack([0.1 * np.sin(t * 2.0), 1.1 + 0.15 * np.cos(t * 2.0), np.full(T, 0.35)])
-    grip_2 = hand_l + np.array([0.005, 0.005, 0.0])
-
-    good = rlvr_rewards.evaluate_motion_rewards(
-        {"foot_l": foot_l, "foot_r": foot_r, "hand_l": hand_l, "socket_grip_2": grip_2},
-        fps=30.0,
-        grip_pairs=[("hand_l", "socket_grip_2")],
-        joint_angles_deg={"knee_l": np.linspace(5.0, 65.0, T)},
-    )
-    by_id = {c["rule_id"]: c for c in good["checks"]}
-    assert all(c["passed"] for c in good["checks"]), by_id
-    assert good["rewards"]["motion_reward"] >= 0.90
-
-    # Bad: skating foot, sunk floor penetration, 1-frame snap pop, hyperextended knee, drifting grip
-    skating_foot = np.column_stack([np.linspace(0.0, 1.8, T), np.full(T, -0.07), np.zeros(T)])
-    popping_hand = hand_l.copy()
-    popping_hand[20] += np.array([0.6, 0.6, 0.6])
-    drifting_grip = hand_l + np.array([0.25, 0.0, 0.0])
-    bad = rlvr_rewards.evaluate_motion_rewards(
-        {"foot_l": skating_foot, "hand_l": popping_hand, "socket_grip_2": drifting_grip},
-        fps=30.0,
-        grip_pairs=[("hand_l", "socket_grip_2")],
-        joint_angles_deg={"knee_l": np.full(T, -45.0)},
-    )
-    bad_id = {c["rule_id"]: c for c in bad["checks"]}
-    assert bad_id["ANIM_FOOT_SKATING"]["passed"] is False
-    assert bad_id["ANIM_GROUND_PENETRATION"]["passed"] is False
-    assert bad_id["ANIM_JERK_SMOOTHNESS"]["passed"] is False
-    assert bad_id["ANIM_JOINT_LIMITS"]["passed"] is False
-    assert bad_id["ANIM_GRIP_LOCK"]["passed"] is False
-
-
 def test_mesh_limb_separation_face_uv_and_delight_rewards() -> None:
     verts_ok, tris_ok, _, uvs_ok = _make_synthetic_humanoid(fused_thighs=False, head_uv_scale=2.2)
     clean_albedo = np.full((64, 3), [0.55, 0.45, 0.40], dtype=np.float64)
@@ -320,7 +282,13 @@ def test_hi_grpo_anti_reward_hacking_and_best_of_n_ranking() -> None:
 
 
 def test_eval_gate_routes_rlvr_rules_correctly() -> None:
-    for r in ("RIG_BONE_CONTAINMENT", "RIG_VOLUMETRIC_COVERAGE", "RIG_BILATERAL_BLEED", "RIG_STRESS_DEFORMATION", "MESH_LIMB_SEPARATION"):
+    for r in (
+        "RIG_BONE_CONTAINMENT",
+        "RIG_VOLUMETRIC_COVERAGE",
+        "RIG_BILATERAL_BLEED",
+        "RIG_STRESS_DEFORMATION",
+        "RIG_HEAD_BONE_SPAN",
+        "RIG_STRESS_CLIPPING",
+        "MESH_LIMB_SEPARATION",
+    ):
         assert r in eval_gate.GEN_OWNED_RULES
-    for r in ("ANIM_FOOT_SKATING", "ANIM_GROUND_PENETRATION", "ANIM_JERK_SMOOTHNESS", "ANIM_JOINT_LIMITS", "ANIM_GRIP_LOCK"):
-        assert r in eval_gate.ANIM_AUTHOR_RULES

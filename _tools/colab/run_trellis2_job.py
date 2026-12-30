@@ -13,7 +13,7 @@ Features:
 - Optional lightweight albedo pre-delighting (`--delight` / `"delight": true`) on
   reference art before 3D synthesis.
 - Supports Best-of-N seed rollouts (`"seeds": [42, 108, 777]`) on one warm VM so
-  Asset Factory's local RLVR Oracle (`_tools/rlvr_rewards.py`) can rank & pick the best.
+  agentic-asset-pipeline's local RLVR Oracle (`_tools/rlvr_rewards.py`) can rank & pick the best.
 """
 
 from __future__ import annotations

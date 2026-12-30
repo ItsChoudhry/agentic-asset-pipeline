@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Standalone 2D asset processing tool for Asset Factory.
+"""Standalone 2D asset processing tool for agentic-asset-pipeline.
 
 Performs optional transparent border trimming, padding, aspect-preserving
 resizing within target bounds, and optional power-of-two canvas padding.

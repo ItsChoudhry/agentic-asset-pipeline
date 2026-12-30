@@ -1,6 +1,6 @@
-# Asset Factory
+# agentic-asset-pipeline
 
-Standalone local game-asset factory producing Raylib-ready **static 3D `.glb` models (mesh, sculpt, rig, skin, sockets)**, 2D `.png` assets, and `manifest.json` exports via profile-driven generation and a mandatory JSON eval-to-prompt feedback loop. The animation pipeline is **abandoned and out of scope** (archived in `abandoned-animation-pipeline/`). Stay strictly inside this repository; never read-for-edit or modify files outside it.
+Standalone local game-asset pipeline producing Raylib-ready **static 3D `.glb` models (mesh, sculpt, rig, skin, sockets)**, 2D `.png` assets, and `manifest.json` exports via profile-driven generation and a mandatory JSON eval-to-prompt feedback loop. The animation pipeline is **abandoned and out of scope** (archived in `abandoned-animation-pipeline/`). Stay strictly inside this repository; never read-for-edit or modify files outside it.
 
 ## Where things live
 

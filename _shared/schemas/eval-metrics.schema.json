@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://asset-factory.local/schemas/eval-metrics.schema.json",
+  "$id": "https://agentic-asset-pipeline.local/schemas/eval-metrics.schema.json",
   "title": "EvalMetrics",
   "description": "Deterministic validation metrics schema for 3D, 2D, and standalone GLTF checks",
   "type": "object",

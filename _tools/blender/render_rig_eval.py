@@ -302,7 +302,7 @@ def _blender_main() -> int:
         if obj.data is None:
             continue
         for mat in obj.data.materials:
-            if mat is None or not mat.use_nodes or mat.node_tree is None:
+            if mat is None or mat.node_tree is None:
                 continue
             for node in mat.node_tree.nodes:
                 if node.type == "BSDF_PRINCIPLED" and "Base Color" in node.inputs:

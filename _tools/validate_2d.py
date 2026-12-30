@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Standalone 2D asset validation and contact sheet generator for Asset Factory.
+"""Standalone 2D asset validation and contact sheet generator for agentic-asset-pipeline.
 
 Validates PNG assets against _shared/profiles/<profile>.toml (budgets_2d.<category>),
 emits eval-metrics.schema.json-compliant metrics.json, and renders a labeled

@@ -158,15 +158,8 @@ Every failure emits `04_eval/feedback_loop.json` (schema v1.2.0) and dispatches 
 
 ---
 
-## TODO & Cleanup Roadmap
+## Roadmap (`v0.2.0+`)
 
-### Repo Cleanup & Hygiene
-- [ ] Scrub remaining legacy `asset_factory` / `Asset Factory` names across internal `CONTEXT.md` files, tool docstrings, and stale `PLAN.md`.
-- [ ] Strip leftover animation/scene code paths from active tools (`validate_3d.py`, `rlvr_rewards.py`, `eval_gate.py`) and remove the legacy `scenes/` folder.
-- [ ] Clean up Blender 5.3 deprecation warnings (`Material.use_nodes`) for Blender 6.0 compatibility.
-- [ ] Add GitHub Actions CI running `_tools/links.py`, `_tools/check_context_budget.py`, and pure-Python `pytest` on every push.
-
-### Pipeline & Eval Roadmap (`v0.2.0+`)
 - [ ] Enforce per-axis aspect-ratio bounds in `MESH_SCALE_MATCH` when `target_dimensions_m` is declared (catching overly wide/flat silhouettes deterministically).
 - [ ] Enforce automatic logging on every single eval attempt in `04_eval/history.jsonl` and `04_eval/feedback_history.jsonl` with per-rule diffs.
 - [ ] Stabilize or decouple the experimental `high-poly` Colab (`Hunyuan3D-2.1`) lane — better neck-seam repair, delighted face textures, and automatic GPU fallback on `503`.

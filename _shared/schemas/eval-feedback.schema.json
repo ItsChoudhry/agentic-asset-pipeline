@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://asset-factory.local/schemas/eval-feedback.schema.json",
-  "title": "Asset Factory Eval Feedback Loop & Kitchen Send-Back Ticket Payload",
+  "$id": "https://agentic-asset-pipeline.local/schemas/eval-feedback.schema.json",
+  "title": "agentic-asset-pipeline Eval Feedback Loop & Kitchen Send-Back Ticket Payload",
   "description": "Structured JSON feedback emitted on evaluation passes/failures, dispatched as targeted kitchen tickets to the owning stage (01_brief, 02_generate, 03_normalize, 03_process) alongside the asset to improve.",
   "type": "object",
   "required": [

@@ -386,7 +386,7 @@ def build_standard_glb(
         buf.append(0)
 
     gltf: dict[str, Any] = {
-        "asset": {"version": "2.0", "generator": "asset-factory-build_fixtures"},
+        "asset": {"version": "2.0", "generator": "agentic-asset-pipeline-build_fixtures"},
         "scene": 0,
         "scenes": [{"nodes": [0]}],
         "nodes": [node],
@@ -637,7 +637,7 @@ def build_rigged_socketed_glb(
         buf.append(0)
 
     gltf: dict[str, Any] = {
-        "asset": {"version": "2.0", "generator": "asset-factory-build_fixtures"},
+        "asset": {"version": "2.0", "generator": "agentic-asset-pipeline-build_fixtures"},
         "scene": 0,
         "scenes": [{"nodes": scene_nodes}],
         "nodes": nodes,
@@ -712,7 +712,7 @@ def build_3d_fixtures() -> dict[str, Path]:
 
     # 8. bad_empty.glb (valid GLB with zero meshes/geometry)
     empty_gltf = {
-        "asset": {"version": "2.0", "generator": "asset-factory-build_fixtures"},
+        "asset": {"version": "2.0", "generator": "agentic-asset-pipeline-build_fixtures"},
         "scene": 0,
         "scenes": [{"nodes": []}],
     }

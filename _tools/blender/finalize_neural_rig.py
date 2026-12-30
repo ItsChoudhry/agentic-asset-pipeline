@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Standardize a neural auto-rigged character (MIA / UniRig / SkinTokens) for Raylib glTF 2.0.
 
-Preserves 100% of neural skeleton & skinning weights while enforcing every Asset Factory
+Preserves 100% of neural skeleton & skinning weights while enforcing every agentic-asset-pipeline
 Raylib contract:
   - ASCII snake_case <=31-byte bone names (Mixamo / VRM / UniRig -> Raylib canonical)
   - Unit transforms, bottom-center pivot at y=0, exact target height

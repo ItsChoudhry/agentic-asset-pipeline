@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fixed-suite benchmark runner for Asset Factory.
+"""Fixed-suite benchmark runner for agentic-asset-pipeline.
 
 Usage:
     uv run python _tools/run_benchmark.py [--suite evals/benchmarks/suite.json] [--dry-run] [--out-dir evals/benchmarks/results]
@@ -190,7 +190,7 @@ def compute_scorecard(suite: dict[str, Any], results: list[dict[str, Any]], dry_
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Run Asset Factory fixed benchmark suite.")
+    parser = argparse.ArgumentParser(description="Run agentic-asset-pipeline fixed benchmark suite.")
     parser.add_argument("--suite", type=Path, default=DEFAULT_SUITE, help="Path to suite.json")
     parser.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR, help="Directory for timestamped scorecard JSON")
     parser.add_argument("--dry-run", action="store_true", help="Run lightweight deterministic fixture/contract check")

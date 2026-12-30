@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reusable Blender 5.3 headless helpers for the Asset Factory 3D pipeline."""
+"""Reusable Blender 5.3 headless helpers for the agentic-asset-pipeline 3D pipeline."""
 
 from __future__ import annotations
 
@@ -235,8 +235,6 @@ def create_pbr_material(
 ) -> bpy.types.Material:
     """Create a Blender 5.3 Principled BSDF material with optional packed texture."""
     mat = bpy.data.materials.new(name=name)
-    if not mat.use_nodes:
-        mat.use_nodes = True
     nt = mat.node_tree
     bsdf = None
     for node in nt.nodes:
@@ -739,7 +737,7 @@ def export_glb(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Blender 5.3 helper library for Asset Factory (also supports --demo-cube)."
+        description="Blender 5.3 helper library for agentic-asset-pipeline (also supports --demo-cube)."
     )
     parser.add_argument(
         "--demo-cube",

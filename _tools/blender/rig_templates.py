@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Data-driven Blender 5.3 armature archetype builders for Asset Factory."""
+"""Data-driven Blender 5.3 armature archetype builders for agentic-asset-pipeline."""
 
 from __future__ import annotations
 

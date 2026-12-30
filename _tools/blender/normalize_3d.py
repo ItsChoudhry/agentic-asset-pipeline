@@ -53,7 +53,7 @@ def _nearest_pot_clamped(val: int, max_tex: int) -> int:
 
 
 def _material_uses_image(mat: bpy.types.Material | None) -> bool:
-    if mat is None or not mat.use_nodes or mat.node_tree is None:
+    if mat is None or mat.node_tree is None:
         return False
     for node in mat.node_tree.nodes:
         if node.type == "TEX_IMAGE" and getattr(node, "image", None) is not None:

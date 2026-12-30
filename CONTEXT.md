@@ -1,4 +1,4 @@
-# Asset Factory — Umbrella Map
+# agentic-asset-pipeline — Umbrella Map
 
 Two active production pipelines ([3d-model](pipelines/3d-model/CONTEXT.md) for static 3D meshes, sculpting, rigging, and skinning, and [2d-asset](pipelines/2d-asset/CONTEXT.md)) and the [studio](studio/CONTEXT.md) intake layer share a single [_shared](_shared/CONTEXT.md) factory and write records into `assets/` and `packs/`.
 

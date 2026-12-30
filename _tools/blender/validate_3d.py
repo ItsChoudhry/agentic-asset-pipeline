@@ -44,7 +44,7 @@ def _make_check(
 
 
 def _material_uses_image(mat: bpy.types.Material | None) -> bool:
-    if mat is None or not mat.use_nodes or mat.node_tree is None:
+    if mat is None or mat.node_tree is None:
         return False
     for node in mat.node_tree.nodes:
         if node.type == "TEX_IMAGE" and getattr(node, "image", None) is not None:
@@ -156,28 +156,6 @@ def main(argv: list[str] | None = None) -> int:
         help="Optional comma-separated declared socket names override",
     )
     parser.add_argument(
-        "--check-animations",
-        action="store_true",
-        help="Enable animation checks (auto-enabled when GLB has animations or --expect-animations)",
-    )
-    parser.add_argument(
-        "--expect-animations",
-        action="store_true",
-        help="Require >= 1 animation clip and run ANIM_* checks",
-    )
-    parser.add_argument(
-        "--clip-meta",
-        type=Path,
-        default=None,
-        help="Optional clip_meta.json or clips_meta.json for animation metadata precedence",
-    )
-    parser.add_argument(
-        "--manifest",
-        type=Path,
-        default=None,
-        help="Optional manifest.json for ANIM_MANIFEST_SYNC and clip metadata",
-    )
-    parser.add_argument(
         "--out",
         type=Path,
         default=None,
@@ -186,25 +164,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--strict-rlvr",
         action="store_true",
-        help="Enforce SOTA RLVR geometric/skinning/motion checks as hard gates regardless of profile",
+        help="Enforce SOTA RLVR geometric/skinning checks as hard gates regardless of profile",
     )
     args = parser.parse_args(kit.parse_blender_argv(argv))
-
-    clip_meta_data: Any = None
-    if args.clip_meta is not None:
-        if not args.clip_meta.is_file():
-            print(f"error: --clip-meta file not found: {args.clip_meta}", file=sys.stderr)
-            return 1
-        clip_meta_data = json.loads(args.clip_meta.read_text(encoding="utf-8"))
-
-    manifest_data: dict[str, Any] | None = None
-    export_dir: Path | None = None
-    if args.manifest is not None:
-        if not args.manifest.is_file():
-            print(f"error: --manifest file not found: {args.manifest}", file=sys.stderr)
-            return 1
-        manifest_data = json.loads(args.manifest.read_text(encoding="utf-8"))
-        export_dir = args.manifest.resolve().parent
 
     context_fm: dict[str, Any] = {}
     prompt_fm: dict[str, Any] = {}
@@ -303,16 +265,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     socket_storage = str(sockets_cfg.get("socket_storage", "manifest_and_gltf_empty"))
 
-    # 1. Run GLB container + RIG_* + ANIM_* checks first
+    # 1. Run GLB container + RIG_* checks first
     gltf_checks, gltf_stats, gltf_json = validate_gltf.run_gltf_checks(
         args.input,
         profile,
         category=category,
         rig_archetype=rig_archetype,
-        expect_animations=bool(args.expect_animations),
-        clip_meta=clip_meta_data,
-        manifest_data=manifest_data,
-        export_dir=export_dir,
     )
     declared_foliage = (
         foliage_mode.lower()
@@ -387,36 +345,8 @@ def main(argv: list[str] | None = None) -> int:
         _write_metrics(args.out, metrics)
         return 1
 
-    gltf_anims = (gltf_json or {}).get("animations") or []
-    anim_checks_enabled = len(gltf_anims) > 0 or bool(args.expect_animations) or (
-        bool(args.check_animations) and len(gltf_anims) > 0
-    )
-
-    # Resolve FPS from --clip-meta / animations[0].extras / 30 BEFORE kit.import_glb()
-    import_fps = 30
-    if gltf_anims:
-        meta0 = validate_gltf.resolve_clip_metadata(
-            0,
-            gltf_anims[0] if isinstance(gltf_anims[0], dict) else {},
-            clip_meta_data,
-            manifest_data,
-            default_fps=30.0,
-        )
-        try:
-            import_fps = max(1, int(round(float(meta0.get("fps") or 30))))
-        except (TypeError, ValueError):
-            import_fps = 30
-    elif isinstance(clip_meta_data, dict):
-        raw_cm_fps = clip_meta_data.get("fps")
-        if raw_cm_fps is None and isinstance(clip_meta_data.get("clips"), list) and clip_meta_data["clips"]:
-            raw_cm_fps = clip_meta_data["clips"][0].get("fps")
-        if raw_cm_fps is not None:
-            import_fps = max(1, int(round(float(raw_cm_fps))))
-
     # 2. Import GLB in Blender inside try/except
     kit.clear_scene()
-    bpy.context.scene.render.fps = int(import_fps)
-    bpy.context.scene.render.fps_base = 1.0
     try:
         kit.import_glb(args.input)
     except Exception as exc:
@@ -970,195 +900,7 @@ def main(argv: list[str] | None = None) -> int:
             )
         )
 
-    # 4. ANIM_FLOOR_CONTACT_SANITY & extensions_preview.animations (only when animated / --expect-animations)
-    anim_blender_checks: list[dict[str, Any]] = []
-    anims_preview: list[dict[str, Any]] = []
-    if anim_checks_enabled:
-        anim_cfg = profile.get("animations_3d", {})
-        floor_tol_m = float(anim_cfg.get("floor_penetration_tolerance_m", 0.03))
-        max_bounds_ratio = float(anim_cfg.get("max_bounds_expansion_ratio", 3.5))
-        rest_max_extent = max(sz_yup) if sz_yup else 0.0
-
-        if len(gltf_anims) == 0:
-            anim_blender_checks.append(
-                _make_check(
-                    "ANIM_FLOOR_CONTACT_SANITY",
-                    False,
-                    "Cannot evaluate animation floor contact: 0 animations in GLB",
-                    actual=0,
-                    limit={"min_clips": 1},
-                )
-            )
-        else:
-            scene = bpy.context.scene
-            arms = kit.get_armature_objects(scene)
-            arm_obj = arms[0] if arms else None
-            accessors_json = (gltf_json or {}).get("accessors") or []
-
-            # Mute NLA tracks so each Action can be evaluated in isolation
-            for s_obj in scene.objects:
-                ad = getattr(s_obj, "animation_data", None)
-                if ad is not None:
-                    for tr in ad.nla_tracks:
-                        tr.mute = True
-
-            non_finite_verts = False
-            worst_min_y = float("inf")
-            worst_bounds_ratio = 0.0
-            floor_errors: list[str] = []
-            bounds_errors: list[str] = []
-
-            actions_by_name = {act.name: act for act in bpy.data.actions}
-
-            for a_idx, g_anim in enumerate(gltf_anims):
-                if not isinstance(g_anim, dict):
-                    continue
-                clip_name = str(g_anim.get("name") or f"clip_{a_idx}")
-
-                glb_dur = 0.0
-                for samp in g_anim.get("samplers") or []:
-                    in_idx = samp.get("input") if isinstance(samp, dict) else None
-                    if isinstance(in_idx, int) and 0 <= in_idx < len(accessors_json):
-                        mx = accessors_json[in_idx].get("max")
-                        if isinstance(mx, list) and mx:
-                            glb_dur = max(glb_dur, float(mx[0]))
-
-                meta = validate_gltf.resolve_clip_metadata(
-                    a_idx,
-                    g_anim,
-                    clip_meta_data,
-                    manifest_data,
-                    default_fps=float(import_fps),
-                )
-                clip_fps = meta["fps"]
-                clip_fc = int(
-                    meta["frame_count"]
-                    or max(2, int(round(glb_dur * float(clip_fps))) + 1)
-                )
-                anims_preview.append(
-                    {
-                        "name": clip_name,
-                        "index": a_idx,
-                        "duration_sec": round(glb_dur, 6),
-                        "fps": clip_fps,
-                        "frame_count": clip_fc,
-                        "loop": bool(meta["loop"]),
-                        "root_motion": bool(meta["root_motion"]),
-                        "root_motion_bone": meta["root_motion_bone"],
-                        "root_motion_delta": meta["root_motion_delta"],
-                        "events": list(meta["events"] or []),
-                    }
-                )
-
-                target_action = actions_by_name.get(clip_name)
-                if target_action is None and 0 <= a_idx < len(bpy.data.actions):
-                    target_action = bpy.data.actions[a_idx]
-
-                if arm_obj is not None and arm_obj.pose is not None:
-                    for pb in arm_obj.pose.bones:
-                        pb.location = (0.0, 0.0, 0.0)
-                        pb.rotation_mode = "QUATERNION"
-                        pb.rotation_quaternion = (1.0, 0.0, 0.0, 0.0)
-                        pb.scale = (1.0, 1.0, 1.0)
-
-                fr0 = 0.0
-                fr1 = max(1.0, glb_dur * float(import_fps))
-                if target_action is not None:
-                    target_obj = arm_obj
-                    if target_obj is None:
-                        for s_obj in scene.objects:
-                            if getattr(s_obj, "animation_data", None) is not None:
-                                target_obj = s_obj
-                                break
-                    if target_obj is not None:
-                        ad = target_obj.animation_data_create()
-                        ad.action = target_action
-                        for sl in target_action.slots:
-                            if sl.target_id_type == target_obj.id_type:
-                                ad.action_slot = sl
-                                break
-                    fr0 = float(target_action.frame_range[0])
-                    fr1 = max(float(target_action.frame_range[1]), fr0 + glb_dur * float(import_fps))
-
-                sample_count = max(9, min(33, clip_fc))
-                clip_min_y = float("inf")
-                clip_max_ratio = 0.0
-
-                for si in range(sample_count):
-                    t_norm = si / float(sample_count - 1)
-                    f = fr0 + t_norm * (fr1 - fr0)
-                    int_f = math.floor(f)
-                    sub = f - int_f
-                    if sub > 0.999999:
-                        int_f += 1
-                        sub = 0.0
-                    scene.frame_set(int(int_f), subframe=float(sub))
-                    bpy.context.view_layer.update()
-
-                    depsgraph = bpy.context.evaluated_depsgraph_get()
-                    xs: list[float] = []
-                    ys: list[float] = []
-                    zs: list[float] = []
-                    for m_obj in meshes:
-                        ev = m_obj.evaluated_get(depsgraph)
-                        me = ev.to_mesh()
-                        mw = ev.matrix_world
-                        for v in me.vertices:
-                            w = mw @ v.co
-                            if not (math.isfinite(w.x) and math.isfinite(w.y) and math.isfinite(w.z)):
-                                non_finite_verts = True
-                            else:
-                                xs.append(w.x)
-                                ys.append(w.z)
-                                zs.append(-w.y)
-                        ev.to_mesh_clear()
-
-                    if ys:
-                        f_min_y = min(ys)
-                        clip_min_y = min(clip_min_y, f_min_y)
-                        worst_min_y = min(worst_min_y, f_min_y)
-                        f_ext = max(max(xs) - min(xs), max(ys) - min(ys), max(zs) - min(zs))
-                        if rest_max_extent > 1e-4:
-                            ratio = f_ext / rest_max_extent
-                            clip_max_ratio = max(clip_max_ratio, ratio)
-                            worst_bounds_ratio = max(worst_bounds_ratio, ratio)
-
-                if pivot == "bottom-center" and clip_min_y < -floor_tol_m:
-                    floor_errors.append(
-                        f"clip '{clip_name}' min_y={clip_min_y:.4f}m < -{floor_tol_m:.4f}m"
-                    )
-                if rest_max_extent > 1e-4 and clip_max_ratio > max_bounds_ratio:
-                    bounds_errors.append(
-                        f"clip '{clip_name}' bounds expansion {clip_max_ratio:.3f}x > {max_bounds_ratio:.3f}x"
-                    )
-
-            sanity_errs: list[str] = []
-            if non_finite_verts:
-                sanity_errs.append("non-finite deformed world vertices encountered")
-            sanity_errs.extend(floor_errors)
-            sanity_errs.extend(bounds_errors)
-
-            anim_blender_checks.append(
-                _make_check(
-                    "ANIM_FLOOR_CONTACT_SANITY",
-                    len(sanity_errs) == 0,
-                    f"Animated bounds expansion {worst_bounds_ratio:.2f}x <= {max_bounds_ratio:.2f}x and min_y={worst_min_y:.4f}m"
-                    if not sanity_errs
-                    else "; ".join(sanity_errs),
-                    actual={
-                        "min_y_yup": round(worst_min_y, 6) if math.isfinite(worst_min_y) else None,
-                        "bounds_expansion_ratio": round(worst_bounds_ratio, 4),
-                        "non_finite_verts": non_finite_verts,
-                        "errors": sanity_errs,
-                    },
-                    limit={
-                        "floor_penetration_tolerance_m": floor_tol_m if pivot == "bottom-center" else None,
-                        "max_bounds_expansion_ratio": max_bounds_ratio,
-                    },
-                )
-            )
-
-    # 5. SOTA 3D RLVR Verifiable Reward Oracle (SkinTokens + HY-Motion/GVHMR + TRELLIS.2/AR3D-R1)
+    # 4. SOTA 3D RLVR Verifiable Reward Oracle (SkinTokens + TRELLIS.2/AR3D-R1 + Geometric Precision)
     rlvr_cfg = profile.get("rlvr_gates", {})
     enforce_rlvr = bool(args.strict_rlvr or rlvr_cfg.get("enforce", False))
     rlvr_checks: list[dict[str, Any]] = []
@@ -1166,7 +908,6 @@ def main(argv: list[str] | None = None) -> int:
     coarse_geom_r = 1.0
     fine_tex_r = 1.0
     rig_r: float | None = None
-    motion_r: float | None = None
 
     try:
         import numpy as np
@@ -1226,7 +967,7 @@ def main(argv: list[str] | None = None) -> int:
                 if mat is None or mat.name in seen_mat_names:
                     continue
                 seen_mat_names.add(mat.name)
-                if mat.use_nodes and mat.node_tree is not None:
+                if mat.node_tree is not None:
                     bsdf = next((n for n in mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None)
                     if bsdf is not None:
                         r_in = bsdf.inputs.get("Roughness")
@@ -1367,55 +1108,10 @@ def main(argv: list[str] | None = None) -> int:
             rig_r = float(rig_res["rewards"]["rigging_reward"])
             if enforce_rlvr:
                 rlvr_checks.extend(rig_res["checks"])
-
-        # HY-Motion 1.0 / GVHMR motion physics rewards when animated
-        if anim_checks_enabled and arm_objs and len(gltf_anims) > 0:
-            arm_o = arm_objs[0]
-            scene_r = bpy.context.scene
-            eval_fps = float(import_fps)
-            # Sample first/active clip world-space joint positions for physics evaluation
-            active_act = (
-                arm_o.animation_data.action
-                if (arm_o.animation_data and arm_o.animation_data.action)
-                else (bpy.data.actions[0] if bpy.data.actions else None)
-            )
-            if active_act is not None:
-                fr_a = int(round(active_act.frame_range[0]))
-                fr_b = max(fr_a + 1, int(round(active_act.frame_range[1])))
-                n_frames = min(120, fr_b - fr_a + 1)
-                frame_indices = np.linspace(fr_a, fr_b, n_frames)
-                tracked_bones = [
-                    pb.name
-                    for pb in arm_o.pose.bones
-                    if any(
-                        tok in pb.name.lower()
-                        for tok in ("hips", "pelvis", "root", "foot", "ankle", "toe", "hand", "head")
-                    )
-                ]
-                tracks: dict[str, list[list[float]]] = {bn: [] for bn in tracked_bones}
-                for f_val in frame_indices:
-                    scene_r.frame_set(int(math.floor(f_val)), subframe=float(f_val - math.floor(f_val)))
-                    bpy.context.view_layer.update()
-                    amw = arm_o.matrix_world
-                    for bn in tracked_bones:
-                        pb = arm_o.pose.bones[bn]
-                        pt = amw @ pb.tail
-                        tracks[bn].append([float(pt.x), float(pt.z), float(-pt.y)])
-                tracks_np = {bn: np.asarray(pts, dtype=np.float64) for bn, pts in tracks.items()}
-                eff_fps = eval_fps * (n_frames - 1) / max(1.0, float(fr_b - fr_a))
-                mot_res = rlvr_rewards.evaluate_motion_rewards(
-                    tracks_np,
-                    fps=eff_fps,
-                    thresholds=rlvr_cfg,
-                )
-                rlvr_detail["motion"] = mot_res["rewards"]
-                motion_r = float(mot_res["rewards"]["motion_reward"])
-                if enforce_rlvr:
-                    rlvr_checks.extend(mot_res["checks"])
     except Exception as exc:
         rlvr_detail["error"] = str(exc)
 
-    all_checks = gltf_checks + mesh_checks + socket_checks + anim_blender_checks + rlvr_checks
+    all_checks = gltf_checks + mesh_checks + socket_checks + rlvr_checks
     passed = all(c["passed"] for c in all_checks)
     pass_ratio = (
         sum(1 for c in all_checks if c["passed"]) / float(len(all_checks))
@@ -1428,7 +1124,6 @@ def main(argv: list[str] | None = None) -> int:
         coarse_geometry_reward=coarse_geom_r,
         fine_texture_reward=fine_tex_r,
         rigging_reward=rig_r,
-        motion_reward=motion_r,
     )
     rlvr_summary["details"] = rlvr_detail
     rlvr_summary["gates_enforced"] = enforce_rlvr
@@ -1454,9 +1149,6 @@ def main(argv: list[str] | None = None) -> int:
         "rig": rig_meta,
         "sockets": sockets_meta,
     }
-    if anim_checks_enabled:
-        stats_out["clip_count"] = len(gltf_anims)
-        ext_preview_out["animations"] = anims_preview
 
     metrics = {
         "schema_version": "1.0.0",

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local Asset Factory orchestrator client for Google AI Ultra Colab Hunyuan3D-2.1 sculpting.
+"""Local agentic-asset-pipeline orchestrator client for Google AI Ultra Colab Hunyuan3D-2.1 sculpting.
 
 Supports TWO execution modes (zero paid third-party APIs — Google AI Ultra only):
   1. `colab` (DEFAULT, 100% prompt-and-go via `google-colab-cli`):
@@ -81,7 +81,7 @@ def save_colab_config(url: str, key: str, env_path: Path = ENV_FILE) -> Path:
         raise ValueError("Worker API key cannot be empty")
     env_path.parent.mkdir(parents=True, exist_ok=True)
     env_path.write_text(
-        f"# Asset Factory Google AI Ultra Colab Worker (gitignored)\n"
+        f"# agentic-asset-pipeline Google AI Ultra Colab Worker (gitignored)\n"
         f"AF_GEN3D_URL={clean_url}\n"
         f"AF_GEN3D_KEY={clean_key}\n",
         encoding="utf-8",
@@ -457,7 +457,7 @@ def run_colab_batch(
 
 def check_worker(url: str, key: str, timeout: float = 15.0) -> tuple[bool, str]:
     """Check whether the Hunyuan3D-2.1 Colab FastAPI tunnel worker is reachable."""
-    headers = {"User-Agent": "asset-factory-gen3d/1.1"}
+    headers = {"User-Agent": "agentic-asset-pipeline-gen3d/1.1"}
     if key:
         headers["Authorization"] = f"Bearer {key}"
     for path in ("/health", "/docs"):
@@ -516,7 +516,7 @@ def generate_glb(
     body = json.dumps(payload).encode("utf-8")
     headers = {
         "Content-Type": "application/json",
-        "User-Agent": "asset-factory-gen3d/1.1",
+        "User-Agent": "agentic-asset-pipeline-gen3d/1.1",
     }
     if key:
         headers["Authorization"] = f"Bearer {key}"
@@ -578,7 +578,7 @@ def load_batch_manifest(manifest_path: Path) -> list[dict[str, Any]]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Asset Factory Google AI Ultra Colab Hunyuan3D-2.1 client.")
+    parser = argparse.ArgumentParser(description="agentic-asset-pipeline Google AI Ultra Colab Hunyuan3D-2.1 client.")
     parser.add_argument(
         "--mode",
         choices=("auto", "colab", "http"),

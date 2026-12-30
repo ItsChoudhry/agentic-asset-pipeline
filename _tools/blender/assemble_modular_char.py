@@ -113,7 +113,6 @@ def _clone_material_with_pbr(
 ) -> bpy.types.Material:
     """Create a clean Raylib-safe Principled BSDF preserving source BaseColor/Normal images."""
     mat = bpy.data.materials.new(name=new_name)
-    mat.use_nodes = True
     nt = mat.node_tree
     nt.nodes.clear()
     out_n = nt.nodes.new("ShaderNodeOutputMaterial")
@@ -401,7 +400,6 @@ def _create_split_pbr_materials(
     slot_idx: dict[str, int] = {}
     for mname, cfg in specs.items():
         mat = bpy.data.materials.new(name=mname)
-        mat.use_nodes = True
         nt = mat.node_tree
         nt.nodes.clear()
         out_n = nt.nodes.new("ShaderNodeOutputMaterial")
