@@ -4,30 +4,23 @@
 
 ---
 
-## Active Pipeline: Profile-Driven Static 3D + Kitchen Send-Back Loop
+## Active Pipeline: Profile-Driven Static 3D + Upstream Root-Cause Send-Back Loop
 
-When an asset fails any deterministic, geometric precision, visual likeness, or Vision Judge check in `04_eval`, `_tools/eval_gate.py` writes `04_eval/feedback_loop.json` AND dispatches a targeted **`kitchen_ticket.json`** directly back to the exact owning stage (`01_brief`, `02_generate`, or `03_normalize`) alongside the asset path, failed rules, repair actions, and prompt modifiers — like a kitchen sending a dish back to the right station to fix without throwing away passing work.
+There is **no separate "repair stage"**. Whenever a failure is found at `04_eval` (or mid-pipeline during `03_normalize`), the **Root-Cause Stage Decision Engine** (`_tools/eval_feedback.py`) decides **which pipeline stage actually owns the root cause** — including sending late-discovered issues back to an earlier stage (`03_normalize → 02_generate → 01_brief`) — and feeds `(the existing asset + feedback_loop.json / kitchen_ticket.json)` straight back into that stage to redo its step before flowing down the normal 5-stage line again:
 
 ```text
-01_brief      → Concept art (concept.png), prompt, dimensions, category (character | environment | object)
-   ▲             & profile (mid-poly | high-poly | modular-prop | default-lowpoly | raylib-retro)
-   │  ◄── 01_brief/kitchen_ticket.json (style / visual likeness mismatch)
-   ▼
-02_generate   → Static 3D mesh/sculpt, rig & skin (local-bpy or Colab Hunyuan3D-2.1 / TRELLIS.2 / MIA)
-   ▲             + consumes 02_generate/kitchen_ticket.json via eval_feedback.py / repair_3d.py
-   │  ◄── 02_generate/kitchen_ticket.json (clipping, non-manifold, feature prominence, rig/skin)
-   ▼
-03_normalize  → +Y up, +Z forward, bottom-center pivot, applied transforms, UVs, POT textures
-   ▲             + consumes 03_normalize/kitchen_ticket.json via repair_3d.py + normalize_3d.py
-   │  ◄── 03_normalize/kitchen_ticket.json (orientation, scale, pivot, normals, UVs, POT)
-   ▼
-04_eval       → Raylib GLB + SkinTokens Rig/Skin + 4 Geometric Precision Evals + Multi-View Visual Likeness
-                + Fresh Vision Judge → emits feedback_loop.json + dispatches kitchen_ticket.json
-                (clears stale tickets automatically on pass)
-   │
-   ▼
-05_export     → Verified Raylib package in exports/<profile>/<id>/ (<id>.glb, preview.png, manifest.json)
+01_brief ──► 02_generate ──► 03_normalize ──► 04_eval ──► 05_export
+   ▲              ▲               ▲              │
+   └──────────────┴───────────────┴──────────────┘
+     Send back (asset + feedback_loop.json + kitchen_ticket.json)
+     to the root-cause stage to redo, then flow forward again
 ```
+
+**How the Root-Cause Decision Engine decides which stage gets the ticket (`routing_decision` in `feedback_loop.json`):**
+1. **Upstream-First Precedence (`01_brief` < `02_generate` < `03_normalize`)**: When multiple stages have failures, always route to the earliest upstream stage so downstream fixes aren't wasted.
+2. **Cross-Stage Root-Cause Inference**: Late symptoms found in `03_normalize` or `04_eval` are traced back upstream (e.g., limb-separation / bilateral skin bleed + silhouette/likeness drift traces to `01_brief` concept A-pose; broken raw mesh/multi-armature discovered in `03_normalize` sends a ticket straight back to `02_generate`).
+3. **Repeat-Failure Upstream Escalation**: If a stage repeats the same failure across consecutive attempts (`feedback_history.jsonl`), it escalates one stage upstream (`03_normalize` repeat → `02_generate`; `02_generate` repeat on clipping/feature/silhouette/likeness → `01_brief`).
+4. **Native Stage Consumption & Auto-Cleanup**: `03_normalize` (`normalize_3d.py`) and `02_generate` (`gen3d_client.py` / `eval_feedback.py apply`) natively read their `kitchen_ticket.json` when redoing work, and `eval_gate.py` clears all stale tickets automatically once `04_eval` passes.
 
 ---
 
@@ -56,8 +49,8 @@ Every profile configures explicit `[budgets_3d.*]` and `[generation_profiles.{ch
    - `RIG_BONE_CONTAINMENT` ($R_{vk}$), `RIG_VOLUMETRIC_COVERAGE` ($R_{vj}$), `RIG_BILATERAL_BLEED` ($R_{sc}$), and `RIG_STRESS_DEFORMATION` ($R_{mo}$).
 3. **Multi-View Perceptual Visual Likeness (`_tools/visual_likeness.py`)**:
    - `VISUAL_LIKENESS_MATCH` — compares `01_brief/concept.png` against rendered Front (`+Z`) and 3/4 Hero tiles of `04_eval/contact_sheet.png` via foreground Silhouette IoU, multi-scale HOG contour cosine, and HSV color-palette similarity.
-4. **Automated Kitchen Repair Station (`_tools/blender/repair_3d.py`)**:
-   - Consumes `<stage>/kitchen_ticket.json` alongside the asset `.glb` to execute targeted local fixes (`remesh_watertight`, `recalculate_outward_normals`, `carve_clipping_clearance`, `reorient_plus_z`, `center_bottom_pivot`, `canonicalize_rig_axes`).
+4. **Shared Local Geometry/Rig Helpers (`_tools/blender/repair_3d.py` & `normalize_3d.py`)**:
+   - Consumed natively inside `02_generate` and `03_normalize` when redoing a ticketed asset (`remesh_watertight`, `recalculate_outward_normals`, `carve_clipping_clearance`, `reorient_plus_z`, `center_bottom_pivot`, `canonicalize_rig_axes`).
 
 ---
 

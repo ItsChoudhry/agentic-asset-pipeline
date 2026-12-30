@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import struct
 import sys
 from pathlib import Path
@@ -12,7 +13,7 @@ from typing import Any
 
 import bmesh
 import bpy
-from mathutils import Matrix, Quaternion, Vector
+from mathutils import Euler, Matrix, Quaternion, Vector
 
 GLB_MAGIC = 0x46546C67
 CHUNK_JSON = 0x4E4F534A
@@ -238,7 +239,64 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="Optional check.md output path",
     )
+    parser.add_argument(
+        "--feedback",
+        type=Path,
+        default=None,
+        help="Optional 03_normalize/kitchen_ticket.json or feedback_loop.json (auto-detected if present)",
+    )
     args = parser.parse_args(kit.parse_blender_argv(argv))
+
+    # Helper to send an upstream ticket straight back to 02_generate if 03_normalize discovers a source defect
+    def _send_upstream_ticket(rule_id: str, reason: str) -> None:
+        if args.asset_dir is None:
+            return
+        try:
+            sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+            import eval_feedback  # noqa: E402
+
+            fm = kit.parse_yaml_frontmatter(args.asset_dir / "CONTEXT.md")
+            aid = str(fm.get("id") or args.asset_dir.name)
+            cat = str(fm.get("category") or "object")
+            prof = str(args.profile or fm.get("profile") or "mid-poly")
+            synth_metrics = {
+                "passed": False,
+                "checks": [{"rule_id": rule_id, "passed": False, "message": reason}],
+            }
+            eval_feedback.emit_from_asset_dir(
+                args.asset_dir,
+                asset_id=aid,
+                category=cat,
+                profile=prof,
+                attempt=1,
+                passed=False,
+                kind="3d",
+                discovered_at_stage="03_normalize",
+                metrics=synth_metrics,
+                root=kit.find_repo_root(),
+                dispatch_ticket=True,
+            )
+        except Exception:
+            pass
+
+    # Auto-detect 03_normalize/kitchen_ticket.json so 03_normalize natively consumes feedback on redo!
+    feedback_overrides: dict[str, Any] = {}
+    feedback_actions: set[str] = set()
+    ticket_path = args.feedback
+    if ticket_path is None and args.asset_dir is not None:
+        cand_ticket = args.asset_dir / "03_normalize" / "kitchen_ticket.json"
+        if cand_ticket.is_file():
+            ticket_path = cand_ticket
+    if ticket_path is not None and ticket_path.is_file():
+        try:
+            t_data = json.loads(ticket_path.read_text(encoding="utf-8"))
+            feedback_overrides = dict(t_data.get("overrides") or t_data.get("generation_overrides") or {})
+            feedback_actions = set(t_data.get("repair_actions") or [])
+            for k, v in feedback_overrides.items():
+                if isinstance(v, bool) and v:
+                    feedback_actions.add(k)
+        except Exception:
+            pass
 
     if not args.input.is_file():
         msg = f"fail: missing input file {args.input}"
@@ -281,6 +339,7 @@ def main(argv: list[str] | None = None) -> int:
     meshes = kit.get_mesh_objects()
     if not meshes:
         msg = "fail: no mesh objects found in input GLB"
+        _send_upstream_ticket("MESH_NON_EMPTY", msg)
         _write_check(args.out_check, msg)
         print(msg)
         return 1
@@ -289,6 +348,7 @@ def main(argv: list[str] | None = None) -> int:
     if len(armatures) > 1:
         names = ", ".join(a.name for a in armatures)
         msg = f"fail: multiple armatures found ({len(armatures)}: {names}); Raylib supports at most 1 skin"
+        _send_upstream_ticket("RIG_SINGLE_SKIN", msg)
         _write_check(args.out_check, msg)
         print(msg)
         return 1
@@ -425,7 +485,30 @@ def main(argv: list[str] | None = None) -> int:
         bpy.ops.object.mode_set(mode="OBJECT")
         bpy.context.view_layer.update()
 
-    # 4. Compute shared scale_factor and pivot shift_bl from Y-up / Blender mesh bounds
+    # 4. Compute optional orientation correction (from 03_normalize/kitchen_ticket.json), scale_factor & pivot shift_bl
+    rot_mat = Matrix.Identity(4)
+    if "reorient_plus_z" in feedback_actions or feedback_overrides.get("yaw_deg") is not None:
+        _, _, sz_pre = kit.get_world_bounds_yup(meshes)
+        cat_name = str(context_fm.get("category") or "object").lower()
+        rot_eul = Euler((0.0, 0.0, 0.0), "XYZ")
+        if cat_name == "character" and sz_pre[2] > sz_pre[1] * 1.15 and sz_pre[2] > sz_pre[0]:
+            rot_eul.x = -math.pi * 0.5
+        if feedback_overrides.get("yaw_deg") is not None:
+            rot_eul.z = math.radians(float(feedback_overrides["yaw_deg"]))
+        rot_mat = rot_eul.to_matrix().to_4x4()
+        if rot_mat != Matrix.Identity(4):
+            for obj in meshes:
+                if obj.data is not None:
+                    for v in obj.data.vertices:
+                        v.co = rot_mat @ v.co
+                    obj.data.update()
+            for snap in bone_snaps:
+                snap["head_w"] = rot_mat @ snap["head_w"]
+                snap["tail_w"] = rot_mat @ snap["tail_w"]
+                snap["z_axis_w"] = (rot_mat.to_3x3() @ snap["z_axis_w"]).normalized()
+            for snap in socket_snaps:
+                snap["matrix_world"] = rot_mat @ snap["matrix_world"]
+
     scale_factor = 1.0
     _, _, sz_yup = kit.get_world_bounds_yup(meshes)
     if args.target_height is not None and args.target_height > 0.0:
@@ -577,6 +660,19 @@ def main(argv: list[str] | None = None) -> int:
     export_objs.extend(sockets)
 
     kit.export_glb(args.output, export_objs, rigged=(arm_obj is not None))
+
+    if ticket_path is not None and ticket_path.is_file():
+        applied_log = {
+            "schema_version": "1.2.0",
+            "stage": "03_normalize",
+            "consumed_ticket": str(ticket_path),
+            "applied_actions": sorted(feedback_actions),
+            "applied_overrides": feedback_overrides,
+            "output_glb": str(args.output),
+        }
+        (args.output.parent / "applied_feedback.json").write_text(
+            json.dumps(applied_log, indent=2) + "\n", encoding="utf-8"
+        )
 
     mn_y, mx_y, sz_y = kit.get_world_bounds_yup(meshes)
     bone_count = len(arm_obj.data.bones) if arm_obj is not None else 0

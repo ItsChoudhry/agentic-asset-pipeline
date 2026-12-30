@@ -478,13 +478,14 @@ def main(argv: list[str] | None = None) -> int:
     id_label = "scene" if mode == "scene" else "asset"
     feedback_rel = None
     ticket_rel = None
+    routing_rationale = None
     if mode == "asset":
         try:
             sys.path.insert(0, str(Path(__file__).resolve().parent))
             import eval_feedback  # noqa: E402
 
             asset_category = str(ctx_fm.get("category") or (metrics.get("category") if isinstance(metrics, dict) else "object"))
-            fb_path, ticket_path = eval_feedback.emit_from_asset_dir(
+            fb_path, ticket_path, fb_payload = eval_feedback.emit_from_asset_dir(
                 asset_dir,
                 asset_id=target_id,
                 category=asset_category,
@@ -493,14 +494,24 @@ def main(argv: list[str] | None = None) -> int:
                 passed=final_pass,
                 route_on_fail=route_on_fail,
                 kind=kind,
+                discovered_at_stage="04_eval",
                 metrics=metrics if isinstance(metrics, dict) else None,
                 failed_visual_criteria=failed_criteria,
+                visual_route_hint=visual_route if (not final_pass and not visual_pass) else None,
                 root=root,
                 dispatch_ticket=True,
             )
             feedback_rel = fb_path.relative_to(asset_dir).as_posix()
             if ticket_path is not None:
                 ticket_rel = ticket_path.relative_to(asset_dir).as_posix()
+            # Keep eval_gate's route_on_fail & check.md 100% unified with the Root-Cause Decision Engine!
+            if not final_pass and fb_payload.get("route_on_fail") in ("01_brief", "02_generate", "03_normalize", "03_process"):
+                route_on_fail = str(fb_payload["route_on_fail"])
+                if attempt < max_iterations:
+                    first_line = f"fail: {route_on_fail} - {summary}"
+                rd = fb_payload.get("routing_decision") or {}
+                if rd.get("escalated_upstream"):
+                    routing_rationale = str(rd.get("rationale") or "")
         except Exception as exc:
             print(f"warning: failed to emit feedback_loop.json: {exc}", file=sys.stderr)
 
@@ -518,6 +529,8 @@ def main(argv: list[str] | None = None) -> int:
         check_body.append(f"- feedback_json: {feedback_rel}")
     if ticket_rel:
         check_body.append(f"- kitchen_ticket: {ticket_rel}")
+    if routing_rationale:
+        check_body.append(f"- routing_decision: {routing_rationale}")
     if mode == "clip":
         check_body.insert(3, f"- clip: {args.clip}")
     check_path.write_text("\n".join(check_body) + "\n", encoding="utf-8", newline="\n")

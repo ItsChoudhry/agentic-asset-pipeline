@@ -16,11 +16,12 @@
     "failed_rules",
     "prompt_modifiers",
     "generation_overrides",
+    "routing_decision",
     "stage_tickets",
     "active_kitchen_ticket"
   ],
   "properties": {
-    "schema_version": { "type": "string", "const": "1.1.0" },
+    "schema_version": { "type": "string", "const": "1.2.0" },
     "asset_id": { "type": "string", "minLength": 1 },
     "category": {
       "type": "string",
@@ -76,6 +77,23 @@
         "recalculate_outward_normals": { "type": "boolean" },
         "center_bottom_pivot": { "type": "boolean" },
         "canonicalize_rig_axes": { "type": "boolean" }
+      }
+    },
+    "routing_decision": {
+      "type": "object",
+      "required": [
+        "discovered_at_stage",
+        "root_cause_stage",
+        "escalated_upstream",
+        "rationale"
+      ],
+      "properties": {
+        "discovered_at_stage": { "type": "string", "enum": ["01_brief", "02_generate", "03_normalize", "03_process", "04_eval"] },
+        "root_cause_stage": { "type": "string", "enum": ["none", "01_brief", "02_generate", "03_normalize", "03_process"] },
+        "escalated_upstream": { "type": "boolean" },
+        "prior_failed_stage": { "type": ["string", "null"] },
+        "repeated_rule_ids": { "type": "array", "items": { "type": "string" } },
+        "rationale": { "type": "string" }
       }
     },
     "stage_tickets": {

@@ -8,12 +8,15 @@ Enforced by `_tools/eval_gate.py` and `_tools/eval_feedback.py` using thresholds
 2. **Tier 2 (Visual Judge)**: `04_eval/visual_eval.md` MUST be authored in a fresh judge context (`require_fresh_judge_context = true`) with `verdict == "pass"`, `route_on_fail == "none"`, and every criterion in `criteria` set to `"pass"`.
 3. **Human Override (`--override-pass`)**: Allowed only when Tier 1 passes and a human explicitly overrides a Tier 2 visual failure; appends `"override": true` to `04_eval/history.jsonl` and logs a calibration record to `evals/calibration_log.jsonl`.
 
-## Mandatory JSON Feedback & Kitchen Send-Back Loop (`04_eval/feedback_loop.json` → `<stage>/kitchen_ticket.json`)
+## Mandatory JSON Feedback & Upstream Root-Cause Send-Back Loop (`04_eval/feedback_loop.json` → `<stage>/kitchen_ticket.json`)
 
-Every evaluation pass MUST emit `assets/<id>/04_eval/feedback_loop.json` (conforming to [eval-feedback.schema.json](../schemas/eval-feedback.schema.json)) and append an entry to `04_eval/feedback_history.jsonl`:
+Every evaluation pass (and any mid-pipeline `03_normalize` rejection) MUST emit `assets/<id>/04_eval/feedback_loop.json` (conforming to [eval-feedback.schema.json](../schemas/eval-feedback.schema.json)) with an explicit `routing_decision` and append an entry to `04_eval/feedback_history.jsonl`:
 
-1. **Kitchen Send-Back Ticket Dispatch (`eval_gate.py` exits `1`)**: `_tools/eval_gate.py` automatically invokes `_tools/eval_feedback.py` to classify every failed deterministic rule, visual likeness check, and visual criterion into its owning stage (`01_brief`, `02_generate`, `03_normalize`, or `03_process`) and writes `<owning_stage>/kitchen_ticket.json` carrying the exact `target_asset`, `failed_rule_ids`, `repair_actions`, `prompt_modifiers`, and `overrides`.
-2. **Stage Fix Pass**: The receiving stage picks up its existing asset + `kitchen_ticket.json` and fixes only what failed — via `_tools/blender/repair_3d.py` (for local watertight/normal/clipping/orientation/rig-axis fixes) and/or `_tools/eval_feedback.py apply` (to compile prompt modifiers into `applied_feedback.json` for regeneration) — then re-submits to `04_eval`.
+1. **Root-Cause Stage Decision (`_tools/eval_feedback.py:decide_root_cause_stage`)**:
+   - **Upstream-First Precedence**: When failures span multiple stages, always send back to the earliest owning stage (`01_brief` before `02_generate` before `03_normalize`).
+   - **Cross-Stage Root-Cause Inference**: Late-discovered defects trace back to their upstream source (e.g., limb-separation/bleed + silhouette/likeness mismatch routes to `01_brief`; empty/multi-armature raw mesh discovered in `03_normalize` sends a ticket back to `02_generate`).
+   - **Repeat-Failure Upstream Escalation**: Consecutive failures on the same rule family escalate one stage upstream (`03_normalize` repeat → `02_generate`; `02_generate` repeat on clipping/feature/silhouette/likeness → `01_brief`).
+2. **Direct Stage Redo (No Rogue Stage)**: `_tools/eval_gate.py` dispatches `<root_cause_stage>/kitchen_ticket.json` directly into `01_brief/`, `02_generate/`, or `03_normalize/`. That stage natively consumes its ticket + existing asset (`normalize_3d.py` auto-reads `03_normalize/kitchen_ticket.json`; `02_generate` consumes `02_generate/kitchen_ticket.json` via `eval_feedback.py apply` / `gen3d_client.py`), redoes its work, and flows back forward through the normal 5-stage line.
 3. **Auto-Cleanup on Pass**: When `eval_gate.py` passes (`exit 0`), all stale `kitchen_ticket.json` files across stages are cleared automatically.
 
 ## Failure Routing (`attempt < max_iterations`, default `max_iterations = 3`)

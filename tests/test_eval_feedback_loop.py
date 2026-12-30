@@ -345,7 +345,11 @@ def test_eval_gate_emits_schema_valid_json_feedback_and_consumes_prompt_modifier
     assert ticket["target_asset"] == "02_generate/raw.glb"
     assert "MESH_CLIPPING_INTERPENETRATION" in ticket["failed_rule_ids"]
 
-    # Simulate orientation-only failure -> must send ticket specifically to 03_normalize (not 02_generate!)
+    # Simulate orientation-only failure (visuals pass) -> must send ticket specifically to 03_normalize!
+    (asset_dir / "04_eval" / "visual_eval.md").write_text(
+        "---\nverdict: pass\nroute_on_fail: none\ncriteria:\n  SILHOUETTE_MATCH: pass\n  ZERO_VISUAL_DEFECTS: pass\n---\nLooks clean.\n",
+        encoding="utf-8",
+    )
     metrics_norm = {
         "schema_version": "1.0.0",
         "asset_id": "hero-test",
@@ -383,6 +387,93 @@ def test_eval_gate_emits_schema_valid_json_feedback_and_consumes_prompt_modifier
     rc3 = eval_gate.main([str(asset_dir), "--attempt", "3"])
     assert rc3 == 0
     assert not norm_ticket.exists(), "passing eval must clear all stale kitchen tickets"
+
+
+def test_root_cause_decision_engine_escalates_late_and_repeated_failures_upstream(tmp_path: Path) -> None:
+    asset_dir = tmp_path / "upstream-test"
+    (asset_dir / "01_brief").mkdir(parents=True)
+    (asset_dir / "04_eval").mkdir(parents=True)
+    (asset_dir / "CONTEXT.md").write_text(
+        "---\nid: upstream-test\nkind: 3d\ncategory: character\nprofile: mid-poly\n---\n",
+        encoding="utf-8",
+    )
+    (asset_dir / "01_brief" / "prompt.md").write_text("Chunky goblin archer.\n", encoding="utf-8")
+
+    # Case 1: Late-discovered upstream failure at 03_normalize -> routes directly to 02_generate
+    m_norm_discovery = {
+        "passed": False,
+        "checks": [{"rule_id": "RIG_SINGLE_SKIN", "passed": False, "message": "2 armatures in raw.glb"}],
+    }
+    _, t1, p1 = eval_feedback.emit_from_asset_dir(
+        asset_dir,
+        asset_id="upstream-test",
+        category="character",
+        profile="mid-poly",
+        attempt=1,
+        passed=False,
+        discovered_at_stage="03_normalize",
+        metrics=m_norm_discovery,
+        root=ROOT,
+    )
+    assert p1["routing_decision"]["discovered_at_stage"] == "03_normalize"
+    assert p1["routing_decision"]["root_cause_stage"] == "02_generate"
+    assert t1 == asset_dir / "02_generate" / "kitchen_ticket.json"
+
+    # Case 2: Repeat 02_generate clipping failure across consecutive attempts -> escalates upstream to 01_brief!
+    (asset_dir / "04_eval" / "feedback_history.jsonl").unlink()
+    m_clip = {
+        "passed": False,
+        "checks": [{"rule_id": "MESH_CLIPPING_INTERPENETRATION", "passed": False, "message": "hair clips face"}],
+    }
+    _, t_a1, p_a1 = eval_feedback.emit_from_asset_dir(
+        asset_dir,
+        asset_id="upstream-test",
+        category="character",
+        profile="mid-poly",
+        attempt=1,
+        passed=False,
+        discovered_at_stage="04_eval",
+        metrics=m_clip,
+        root=ROOT,
+    )
+    assert p_a1["route_on_fail"] == "02_generate"
+    assert p_a1["routing_decision"]["escalated_upstream"] is False
+    assert t_a1 == asset_dir / "02_generate" / "kitchen_ticket.json"
+
+    # Attempt 2 repeats exact same clipping failure -> must escalate upstream to 01_brief!
+    _, t_a2, p_a2 = eval_feedback.emit_from_asset_dir(
+        asset_dir,
+        asset_id="upstream-test",
+        category="character",
+        profile="mid-poly",
+        attempt=2,
+        passed=False,
+        discovered_at_stage="04_eval",
+        metrics=m_clip,
+        root=ROOT,
+    )
+    assert p_a2["route_on_fail"] == "01_brief"
+    assert p_a2["routing_decision"]["escalated_upstream"] is True
+    assert p_a2["routing_decision"]["prior_failed_stage"] == "02_generate"
+    assert t_a2 == asset_dir / "01_brief" / "kitchen_ticket.json"
+    assert not (asset_dir / "02_generate" / "kitchen_ticket.json").exists()
+
+    # Case 3: Repeat 03_normalize failure -> escalates upstream to 02_generate!
+    (asset_dir / "04_eval" / "feedback_history.jsonl").unlink()
+    m_orient = {
+        "passed": False,
+        "checks": [{"rule_id": "MESH_ORIENTATION_ALIGNMENT", "passed": False, "message": "still sideways"}],
+    }
+    _, _, p_o1 = eval_feedback.emit_from_asset_dir(
+        asset_dir, asset_id="upstream-test", category="character", profile="mid-poly", attempt=1, passed=False, metrics=m_orient, root=ROOT
+    )
+    assert p_o1["route_on_fail"] == "03_normalize"
+    _, t_o2, p_o2 = eval_feedback.emit_from_asset_dir(
+        asset_dir, asset_id="upstream-test", category="character", profile="mid-poly", attempt=2, passed=False, metrics=m_orient, root=ROOT
+    )
+    assert p_o2["route_on_fail"] == "02_generate"
+    assert p_o2["routing_decision"]["escalated_upstream"] is True
+    assert t_o2 == asset_dir / "02_generate" / "kitchen_ticket.json"
 
 
 def test_visual_likeness_passes_matching_render_and_fails_mismatched_render(tmp_path: Path) -> None:

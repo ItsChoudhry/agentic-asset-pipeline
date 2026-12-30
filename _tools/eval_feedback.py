@@ -1,18 +1,19 @@
 #!/usr/bin/env python3
-"""Structured JSON evaluation feedback loop & Kitchen Send-Back ticket engine.
+"""Structured JSON evaluation feedback loop & Upstream Root-Cause Decision Engine.
 
-Emits `04_eval/feedback_loop.json` on every eval run AND dispatches a targeted
-`<owning_stage>/kitchen_ticket.json` back to the exact stage that owns the defect
-(`01_brief`, `02_generate`, `03_normalize`, or `03_process`) alongside the asset
-path, failed rules, repair actions, and prompt modifiers — like a kitchen sending a
-dish back to the exact station to fix without throwing away passing work.
+Whenever a failure is discovered at `04_eval` (or mid-pipeline at `03_normalize`),
+this module:
+  1. Diagnoses the true **root-cause stage** (`01_brief`, `02_generate`, or `03_normalize`),
+     including late-discovered upstream defects and automatic repeat-failure escalation
+     (`03_normalize` repeat -> `02_generate`; `02_generate` repeat on silhouette/clipping/
+     feature/likeness -> `01_brief`).
+  2. Emits `04_eval/feedback_loop.json` with an explicit auditable `routing_decision`.
+  3. Sends `(target_asset + kitchen_ticket.json)` directly back into that owning stage
+     so the stage redoes its own step cleanly and flows back down the normal 5-stage line.
 
 Usage:
-    # Emit 04_eval/feedback_loop.json and dispatch <stage>/kitchen_ticket.json
-    python3 -I _tools/eval_feedback.py emit <asset-id-or-dir> [--attempt N]
-
-    # Programmatically consume feedback_loop.json / kitchen_ticket.json into prompt modifiers
-    python3 -I _tools/eval_feedback.py apply --feedback assets/<id>/04_eval/feedback_loop.json \
+    python3 -I _tools/eval_feedback.py emit <asset-id-or-dir> [--attempt N] [--discovered-at 04_eval]
+    python3 -I _tools/eval_feedback.py apply --feedback assets/<id>/02_generate/kitchen_ticket.json \
         --prompt assets/<id>/01_brief/prompt.md [--out assets/<id>/02_generate/applied_feedback.json]
 """
 from __future__ import annotations
@@ -29,7 +30,19 @@ from typing import Any
 
 STAGE_PRIORITY = ("01_brief", "02_generate", "03_normalize", "03_process")
 
-# Deterministic mapping from rule IDs / visual criteria -> owning kitchen stage + prompt & repair modifiers
+# Rules whose repeated failure in 02_generate indicates the upstream 01_brief concept/prompt is the true culprit
+BRIEF_ESCALATABLE_RULES = {
+    "MESH_CLIPPING_INTERPENETRATION",
+    "MESH_LIMB_SEPARATION",
+    "MESH_FEATURE_PROMINENCE",
+    "SILHOUETTE_MATCH",
+    "PROPORTIONS_AND_SCALE",
+    "STYLE_AND_INSPO_MATCH",
+    "VISUAL_LIKENESS_MATCH",
+    "ZERO_VISUAL_DEFECTS",
+    "RIG_BILATERAL_BLEED",
+}
+
 RULE_FEEDBACK_MAP: dict[str, dict[str, Any]] = {
     "MESH_CLIPPING_INTERPENETRATION": {
         "stage": "02_generate",
@@ -61,10 +74,24 @@ RULE_FEEDBACK_MAP: dict[str, dict[str, Any]] = {
     },
     "VISUAL_LIKENESS_MATCH": {
         "stage": "01_brief",
-        "positive": "tighter silhouette, silhouette proportions, and color-palette alignment to the target reference/concept art across front and 3/4 views",
+        "positive": "tighter silhouette, proportions, and color-palette alignment to the target reference/concept art across front and 3/4 views",
         "negative": "off-model proportions, washed-out mismatched palette, drifting silhouette vs concept reference",
         "actions": ["refine_concept_or_silhouette_match"],
         "overrides": {"boost_face_detail_pass": True},
+    },
+    "MESH_NON_EMPTY": {
+        "stage": "02_generate",
+        "positive": "valid non-empty 3D geometry with finite vertices and >= 1 mesh object",
+        "negative": "empty scene, degenerate 0-face mesh",
+        "actions": ["regenerate_raw_geometry"],
+        "overrides": {},
+    },
+    "MESH_POLY_BUDGET": {
+        "stage": "02_generate",
+        "positive": "clean mid-poly/target triangle density strictly within profile max_triangles budget",
+        "negative": "excessive dense tessellation exceeding triangle budget",
+        "actions": ["reduce_poly_budget"],
+        "overrides": {},
     },
     "MESH_LIMB_SEPARATION": {
         "stage": "02_generate",
@@ -142,6 +169,13 @@ RULE_FEEDBACK_MAP: dict[str, dict[str, Any]] = {
         "negative": "baked harsh shadows, blown-out highlights, blotchy shaded albedo",
         "actions": ["delight_albedo_texture"],
         "overrides": {},
+    },
+    "RIG_SINGLE_SKIN": {
+        "stage": "02_generate",
+        "positive": "single canonical Armature skin for Raylib compatibility",
+        "negative": "multiple armatures or split skins",
+        "actions": ["merge_to_single_armature"],
+        "overrides": {"rerun_skin_weights": True},
     },
     "RIG_BONE_CONTAINMENT": {
         "stage": "02_generate",
@@ -273,9 +307,27 @@ def _extract_brief_prompt_body(prompt_path: Path) -> str:
     return " ".join(lines[:6])
 
 
+def _load_prior_feedback_history(eval_dir: Path | None) -> list[dict[str, Any]]:
+    if eval_dir is None:
+        return []
+    hist_path = eval_dir / "feedback_history.jsonl"
+    if not hist_path.is_file():
+        return []
+    entries: list[dict[str, Any]] = []
+    for line in hist_path.read_text(encoding="utf-8", errors="replace").splitlines():
+        s = line.strip()
+        if not s:
+            continue
+        try:
+            entries.append(json.loads(s))
+        except json.JSONDecodeError:
+            continue
+    return entries
+
+
 def _stage_target_asset(stage: str, kind: str) -> str:
     if stage == "01_brief":
-        return "01_brief/prompt.md"
+        return "01_brief/concept.png"
     if stage == "02_generate":
         return "02_generate/raw.glb" if kind == "3d" else "02_generate/raw.png"
     if stage == "03_normalize":
@@ -283,33 +335,29 @@ def _stage_target_asset(stage: str, kind: str) -> str:
     return "03_process/processed.png"
 
 
-def _recommended_action_for_stage(stage: str, asset_id: str, kind: str, actions: list[str]) -> str:
+def _recommended_action_for_stage(stage: str, asset_id: str, kind: str) -> str:
     if stage == "01_brief":
-        return f"Refine assets/{asset_id}/01_brief/prompt.md & concept.png using kitchen_ticket.json prompt_modifiers, then re-run 02_generate."
-    if stage == "02_generate":
-        if kind == "3d" and any(
-            a in actions for a in ("remesh_watertight", "carve_clipping_clearance", "canonicalize_rig_axes")
-        ):
-            return (
-                f"Run _tools/run_blender.sh --python _tools/blender/repair_3d.py -- "
-                f"--input assets/{asset_id}/02_generate/raw.glb "
-                f"--output assets/{asset_id}/02_generate/raw.glb "
-                f"--ticket assets/{asset_id}/02_generate/kitchen_ticket.json "
-                f"(or regenerate raw.glb consuming applied_feedback.json), then re-run 03_normalize -> 04_eval."
-            )
         return (
-            f"Consume assets/{asset_id}/02_generate/kitchen_ticket.json via _tools/eval_feedback.py apply "
-            f"and improve assets/{asset_id}/02_generate/raw.{'glb' if kind == '3d' else 'png'}, then re-run 03 -> 04_eval."
+            f"Feed assets/{asset_id}/01_brief/concept.png + 01_brief/kitchen_ticket.json back into 01_brief "
+            f"to revise the brief/concept art, then re-run 02_generate -> 03_{'normalize' if kind == '3d' else 'process'} -> 04_eval."
+        )
+    if stage == "02_generate":
+        ext = "glb" if kind == "3d" else "png"
+        return (
+            f"Feed assets/{asset_id}/02_generate/raw.{ext} + 02_generate/kitchen_ticket.json back into 02_generate "
+            f"(apply prompt_modifiers via _tools/eval_feedback.py apply) to redo/fix raw.{ext}, "
+            f"then re-run 03_{'normalize' if kind == '3d' else 'process'} -> 04_eval."
         )
     if stage == "03_normalize":
         return (
-            f"Run _tools/run_blender.sh --python _tools/blender/repair_3d.py -- "
-            f"--input assets/{asset_id}/02_generate/raw.glb "
-            f"--output assets/{asset_id}/03_normalize/normalized.glb "
-            f"--ticket assets/{asset_id}/03_normalize/kitchen_ticket.json "
-            f"followed by normalize_3d.py -> 04_eval (no 02_generate rebuild needed)."
+            f"Feed assets/{asset_id}/02_generate/raw.glb + 03_normalize/kitchen_ticket.json straight into "
+            f"03_normalize (_tools/blender/normalize_3d.py auto-reads kitchen_ticket.json) to redo normalized.glb, "
+            f"then re-run 04_eval."
         )
-    return f"Re-process assets/{asset_id}/02_generate/raw.png -> 03_process/processed.png -> 04_eval."
+    return (
+        f"Feed assets/{asset_id}/02_generate/raw.png + 03_process/kitchen_ticket.json straight into "
+        f"03_process to redo processed.png, then re-run 04_eval."
+    )
 
 
 def _merge_override(overrides: dict[str, Any], k: str, v: Any) -> None:
@@ -322,6 +370,108 @@ def _merge_override(overrides: dict[str, Any], k: str, v: Any) -> None:
         overrides[k] = v
 
 
+def decide_root_cause_stage(
+    *,
+    failed_rules: list[dict[str, Any]],
+    discovered_at_stage: str = "04_eval",
+    kind: str = "3d",
+    prior_history: list[dict[str, Any]] | None = None,
+    visual_route_hint: str | None = None,
+) -> dict[str, Any]:
+    """Decide which pipeline stage truly owns the root cause (with upstream escalation).
+
+    Rules (in order):
+      1. Upstream-First Precedence: among all owning stages present in `failed_rules`
+         (and valid `visual_route_hint`), pick the earliest stage (`01_brief` < `02_generate` < `03_normalize`).
+      2. Cross-Stage Root-Cause Inference: if `MESH_LIMB_SEPARATION` or `RIG_BILATERAL_BLEED`
+         co-occurs with `SILHOUETTE_MATCH` / `VISUAL_LIKENESS_MATCH`, the true root cause is
+         upstream in `01_brief` (bad reference A-pose / proportions).
+      3. Repeat-Failure Upstream Escalation (anti-spinning): if the immediately preceding failed
+         attempt already routed to stage S and failed overlapping rule IDs again:
+           - `03_normalize` / `03_process` repeat -> escalate upstream to `02_generate`.
+           - `02_generate` repeat on a brief-escalatable rule (clipping, limb separation,
+             feature prominence, silhouette, likeness) -> escalate upstream to `01_brief`.
+    """
+    if not failed_rules:
+        return {
+            "discovered_at_stage": discovered_at_stage,
+            "root_cause_stage": "none",
+            "escalated_upstream": False,
+            "prior_failed_stage": None,
+            "repeated_rule_ids": [],
+            "rationale": "All checks passed; no send-back required.",
+        }
+
+    failed_ids = [str(r.get("rule_id") or "") for r in failed_rules]
+    failed_set = set(failed_ids)
+    owning_stages = {str(r.get("owning_stage") or "02_generate") for r in failed_rules}
+    if visual_route_hint in STAGE_PRIORITY:
+        owning_stages.add(visual_route_hint)
+
+    # 1. Earliest upstream owning stage
+    chosen = "02_generate"
+    for st in STAGE_PRIORITY:
+        if st in owning_stages:
+            chosen = st
+            break
+
+    escalated = False
+    rationale_parts: list[str] = [
+        f"Discovered at {discovered_at_stage}; earliest owning stage among {sorted(owning_stages)} is {chosen}."
+    ]
+
+    # 2. Cross-stage root-cause inference (late symptom caused by upstream brief/pose)
+    if (
+        chosen == "02_generate"
+        and ({"MESH_LIMB_SEPARATION", "RIG_BILATERAL_BLEED"} & failed_set)
+        and ({"SILHOUETTE_MATCH", "VISUAL_LIKENESS_MATCH", "PROPORTIONS_AND_SCALE"} & failed_set)
+    ):
+        chosen = "01_brief"
+        escalated = True
+        rationale_parts.append(
+            "Limb-separation/bilateral-bleed co-occurred with silhouette/likeness failure -> "
+            "root cause traced upstream to 01_brief concept A-pose and proportions."
+        )
+
+    # 3. Repeat-failure upstream escalation based on prior feedback_history.jsonl
+    prior_failed_stage: str | None = None
+    repeated_ids: list[str] = []
+    hist = [h for h in (prior_history or []) if isinstance(h, dict) and not h.get("passed", False)]
+    if hist:
+        last = hist[-1]
+        prior_failed_stage = str(last.get("kitchen_station") or last.get("route_on_fail") or "") or None
+        last_rules = set(str(x) for x in (last.get("failed_rule_ids") or []))
+        repeated_ids = sorted(failed_set & last_rules)
+
+        if repeated_ids and prior_failed_stage == chosen:
+            if chosen in ("03_normalize", "03_process"):
+                chosen = "02_generate"
+                escalated = True
+                rationale_parts.append(
+                    f"Repeated {prior_failed_stage} failure on {repeated_ids} -> "
+                    f"escalated upstream to 02_generate (source geometry/raw asset must be redone)."
+                )
+            elif chosen == "02_generate" and (set(repeated_ids) & BRIEF_ESCALATABLE_RULES):
+                chosen = "01_brief"
+                escalated = True
+                rationale_parts.append(
+                    f"Repeated 02_generate failure on {repeated_ids} -> "
+                    f"escalated upstream to 01_brief (revise concept.png / prompt before regenerating)."
+                )
+
+    if chosen == "03_normalize" and kind == "2d":
+        chosen = "03_process"
+
+    return {
+        "discovered_at_stage": discovered_at_stage,
+        "root_cause_stage": chosen,
+        "escalated_upstream": escalated,
+        "prior_failed_stage": prior_failed_stage,
+        "repeated_rule_ids": repeated_ids,
+        "rationale": " ".join(rationale_parts),
+    }
+
+
 def build_feedback_payload(
     *,
     asset_id: str,
@@ -329,15 +479,18 @@ def build_feedback_payload(
     profile: str,
     attempt: int,
     passed: bool,
-    route_on_fail: str,
+    route_on_fail: str = "none",
     kind: str = "3d",
+    discovered_at_stage: str = "04_eval",
     metrics: dict[str, Any] | None = None,
     failed_visual_criteria: list[str] | None = None,
     visual_notes: str = "",
+    visual_route_hint: str | None = None,
     base_prompt: str = "",
+    prior_history: list[dict[str, Any]] | None = None,
     root: Path | None = None,
 ) -> dict[str, Any]:
-    """Build schema-valid structured JSON feedback & per-stage kitchen tickets."""
+    """Build schema-valid feedback_loop.json with root-cause routing decision & per-stage tickets."""
     r_root = root or repo_root()
     gen_cfg = load_profile_generation_config(r_root, profile, category)
 
@@ -445,7 +598,7 @@ def build_feedback_payload(
             continue
         spec = RULE_FEEDBACK_MAP.get(cid)
         owning_stage = str(spec["stage"]) if spec else (
-            route_on_fail if route_on_fail in STAGE_PRIORITY else "02_generate"
+            visual_route_hint if visual_route_hint in STAGE_PRIORITY else "02_generate"
         )
         failed_rules.append(
             {
@@ -478,6 +631,28 @@ def build_feedback_payload(
     negative_additions = _dedupe_preserve(negative_additions)
     repair_actions = _dedupe_preserve(repair_actions)
 
+    # 3. Run the Root-Cause Stage Decision Engine (supports late-discovered upstream routing & escalation!)
+    routing_decision = decide_root_cause_stage(
+        failed_rules=[] if passed else failed_rules,
+        discovered_at_stage=discovered_at_stage,
+        kind=kind,
+        prior_history=prior_history,
+        visual_route_hint=visual_route_hint,
+    )
+    resolved_route = "none" if passed else str(routing_decision["root_cause_stage"])
+
+    # If escalated upstream to a stage that didn't have its own bucket yet, create a consolidated upstream ticket!
+    if not passed and resolved_route in STAGE_PRIORITY and resolved_route not in stage_buckets:
+        stage_buckets[resolved_route] = {
+            "stage": resolved_route,
+            "target_asset": _stage_target_asset(resolved_route, kind),
+            "failed_rule_ids": [r["rule_id"] for r in failed_rules],
+            "repair_actions": list(repair_actions),
+            "positive_additions": list(positive_additions),
+            "negative_additions": list(negative_additions),
+            "overrides": {k: v for k, v in overrides.items() if v not in (False, None)},
+        }
+
     stage_tickets: dict[str, dict[str, Any]] = {}
     for st, b in stage_buckets.items():
         acts_clean = _dedupe_preserve(b["repair_actions"])
@@ -489,18 +664,10 @@ def build_feedback_payload(
             "positive_additions": _dedupe_preserve(b["positive_additions"]),
             "negative_additions": _dedupe_preserve(b["negative_additions"]),
             "overrides": b["overrides"],
-            "recommended_action": _recommended_action_for_stage(st, asset_id, kind, acts_clean),
+            "recommended_action": _recommended_action_for_stage(st, asset_id, kind),
         }
 
-    active_ticket: dict[str, Any] | None = None
-    if not passed:
-        if route_on_fail in stage_tickets:
-            active_ticket = stage_tickets[route_on_fail]
-        else:
-            for st in STAGE_PRIORITY:
-                if st in stage_tickets:
-                    active_ticket = stage_tickets[st]
-                    break
+    active_ticket = None if passed else stage_tickets.get(resolved_route)
 
     compiled_parts: list[str] = []
     if base_prompt.strip():
@@ -512,14 +679,14 @@ def build_feedback_payload(
     compiled_prompt = " ".join(compiled_parts).strip()
 
     return {
-        "schema_version": "1.1.0",
+        "schema_version": "1.2.0",
         "asset_id": asset_id,
         "category": category,
         "profile": profile,
         "attempt": int(max(1, attempt)),
         "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "passed": bool(passed),
-        "route_on_fail": str(route_on_fail),
+        "route_on_fail": resolved_route,
         "failed_rules": failed_rules,
         "prompt_modifiers": {
             "positive_additions": positive_additions,
@@ -528,6 +695,7 @@ def build_feedback_payload(
             "compiled_prompt": compiled_prompt,
         },
         "generation_overrides": overrides,
+        "routing_decision": routing_decision,
         "stage_tickets": stage_tickets,
         "active_kitchen_ticket": active_ticket,
     }
@@ -537,7 +705,7 @@ def dispatch_kitchen_ticket(
     asset_dir: Path,
     payload: dict[str, Any],
 ) -> Path | None:
-    """Send kitchen_ticket.json directly to the owning stage (and clear stale tickets on pass)."""
+    """Send kitchen_ticket.json directly into the root-cause stage (and clear stale tickets on pass)."""
     for st in STAGE_PRIORITY:
         stale = asset_dir / st / "kitchen_ticket.json"
         if stale.is_file():
@@ -552,13 +720,14 @@ def dispatch_kitchen_ticket(
     ticket_dir.mkdir(parents=True, exist_ok=True)
     ticket_path = ticket_dir / "kitchen_ticket.json"
     ticket_payload = {
-        "schema_version": "1.1.0",
+        "schema_version": "1.2.0",
         "asset_id": payload.get("asset_id"),
         "category": payload.get("category"),
         "profile": payload.get("profile"),
         "attempt": payload.get("attempt"),
         "timestamp": payload.get("timestamp"),
         "source_feedback": "04_eval/feedback_loop.json",
+        "routing_decision": payload.get("routing_decision"),
         **active,
         "compiled_prompt": (payload.get("prompt_modifiers") or {}).get("compiled_prompt", ""),
     }
@@ -579,12 +748,15 @@ def write_feedback_json(
 
     hist_path = eval_dir / "feedback_history.jsonl"
     active = payload.get("active_kitchen_ticket") or {}
+    rd = payload.get("routing_decision") or {}
     summary = {
         "attempt": payload.get("attempt"),
         "timestamp": payload.get("timestamp"),
         "passed": payload.get("passed"),
+        "discovered_at_stage": rd.get("discovered_at_stage"),
         "route_on_fail": payload.get("route_on_fail"),
         "kitchen_station": active.get("stage") if isinstance(active, dict) else None,
+        "escalated_upstream": bool(rd.get("escalated_upstream", False)),
         "target_asset": active.get("target_asset") if isinstance(active, dict) else None,
         "failed_rule_ids": [r.get("rule_id") for r in payload.get("failed_rules") or []],
         "geometry_repair_actions": (payload.get("prompt_modifiers") or {}).get("geometry_repair_actions") or [],
@@ -609,7 +781,6 @@ def consume_feedback_for_prompt(
     eff_category = str(category or fb.get("category") or "object")
     gen_cfg = load_profile_generation_config(r_root, eff_profile, eff_category)
 
-    # Works seamlessly on BOTH feedback_loop.json and stage kitchen_ticket.json
     pm = fb.get("prompt_modifiers") or {}
     pos_src = pm.get("positive_additions") if pm else fb.get("positive_additions")
     neg_src = pm.get("negative_additions") if pm else fb.get("negative_additions")
@@ -641,13 +812,14 @@ def consume_feedback_for_prompt(
         parts.append("NEGATIVE CONSTRAINTS: " + "; ".join(neg) + ".")
 
     return {
-        "schema_version": "1.1.0",
+        "schema_version": "1.2.0",
         "source_feedback_file": str(feedback_path),
         "asset_id": fb.get("asset_id"),
         "profile": eff_profile,
         "category": eff_category,
         "target_stage": fb.get("stage") or (fb.get("active_kitchen_ticket") or {}).get("stage"),
         "target_asset": fb.get("target_asset") or (fb.get("active_kitchen_ticket") or {}).get("target_asset"),
+        "routing_decision": fb.get("routing_decision"),
         "prior_attempt": fb.get("attempt"),
         "prior_passed": fb.get("passed", False),
         "applied_rule_ids": rule_ids,
@@ -668,15 +840,19 @@ def emit_from_asset_dir(
     profile: str,
     attempt: int,
     passed: bool,
-    route_on_fail: str,
+    route_on_fail: str = "none",
     kind: str = "3d",
+    discovered_at_stage: str = "04_eval",
     metrics: dict[str, Any] | None = None,
     failed_visual_criteria: list[str] | None = None,
     visual_notes: str = "",
+    visual_route_hint: str | None = None,
     root: Path | None = None,
     dispatch_ticket: bool = True,
-) -> tuple[Path, Path | None]:
-    """Emit 04_eval/feedback_loop.json and dispatch <stage>/kitchen_ticket.json."""
+) -> tuple[Path, Path | None, dict[str, Any]]:
+    """Emit 04_eval/feedback_loop.json and dispatch <root_cause_stage>/kitchen_ticket.json."""
+    eval_dir = asset_dir / "04_eval"
+    prior_history = _load_prior_feedback_history(eval_dir)
     base_prompt = _extract_brief_prompt_body(asset_dir / "01_brief" / "prompt.md")
     payload = build_feedback_payload(
         asset_id=asset_id,
@@ -686,20 +862,23 @@ def emit_from_asset_dir(
         passed=passed,
         route_on_fail=route_on_fail,
         kind=kind,
+        discovered_at_stage=discovered_at_stage,
         metrics=metrics,
         failed_visual_criteria=failed_visual_criteria,
         visual_notes=visual_notes,
+        visual_route_hint=visual_route_hint,
         base_prompt=base_prompt,
+        prior_history=prior_history,
         root=root,
     )
-    fb_path = write_feedback_json(asset_dir / "04_eval", payload)
+    fb_path = write_feedback_json(eval_dir, payload)
     ticket_path = dispatch_kitchen_ticket(asset_dir, payload) if dispatch_ticket else None
-    return fb_path, ticket_path
+    return fb_path, ticket_path, payload
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Emit structured JSON eval feedback, dispatch kitchen tickets, or consume prompt modifiers."
+        description="Emit structured JSON eval feedback with root-cause stage routing, or consume prompt modifiers."
     )
     sub = parser.add_subparsers(dest="cmd", required=True)
 
@@ -708,7 +887,7 @@ def main(argv: list[str] | None = None) -> int:
     p_emit.add_argument("--attempt", type=int, default=1)
     p_emit.add_argument("--profile", default=None)
     p_emit.add_argument("--category", default=None)
-    p_emit.add_argument("--route-on-fail", default="02_generate")
+    p_emit.add_argument("--discovered-at", default="04_eval")
 
     p_apply = sub.add_parser("apply", help="Consume feedback_loop.json or kitchen_ticket.json into prompt modifiers")
     p_apply.add_argument("--feedback", type=Path, required=True, help="Path to feedback_loop.json or kitchen_ticket.json")
@@ -733,19 +912,19 @@ def main(argv: list[str] | None = None) -> int:
         category = str(args.category or metrics.get("category") or "object")
         profile = str(args.profile or metrics.get("profile") or "mid-poly")
         passed = bool(metrics.get("passed"))
-        fb_path, ticket_path = emit_from_asset_dir(
+        fb_path, ticket_path, payload = emit_from_asset_dir(
             asset_dir,
             asset_id=asset_id,
             category=category,
             profile=profile,
             attempt=args.attempt,
             passed=passed,
-            route_on_fail="none" if passed else args.route_on_fail,
             kind=kind,
+            discovered_at_stage=args.discovered_at,
             metrics=metrics,
             root=root,
         )
-        print(f"feedback={fb_path}")
+        print(f"feedback={fb_path} root_cause_stage={payload['route_on_fail']}")
         if ticket_path is not None:
             print(f"kitchen_ticket={ticket_path}")
         return 0
