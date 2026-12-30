@@ -1359,6 +1359,8 @@ def main(argv: list[str] | None = None) -> int:
                 j_idx_arr,
                 j_wgt_arr,
                 skin_method=skin_method_tag,
+                tris=tris_np,
+                part_ids=part_ids_np,
                 thresholds=rlvr_cfg,
             )
             rlvr_detail["rigging"] = rig_res["rewards"]

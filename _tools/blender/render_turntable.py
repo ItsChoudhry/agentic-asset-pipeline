@@ -409,9 +409,23 @@ def _blender_main() -> int:
             and total_tris >= 2500
         )
         if args.head_closeup or is_tall_char:
-            head_z_bl = mn_bl.z + sz_bl.z * 0.87
+            # Frame the actual face + helmet brow (works for both tall humanoids and chibi proportions!)
+            arm_objs = kit.get_armature_objects()
+            head_z_bl = mn_bl.z + sz_bl.z * (0.87 if is_tall_char else 0.76)
+            head_dist = max(sz_bl.z * (0.34 if is_tall_char else 0.48), 0.35)
+            if arm_objs:
+                h_bone = arm_objs[0].data.bones.get("head")
+                if h_bone is not None:
+                    amw = arm_objs[0].matrix_world
+                    hz0 = float((amw @ h_bone.head_local).z)
+                    hz1 = float((amw @ h_bone.tail_local).z)
+                    # Center camera on full face band (chin/mouth/tusks + nose + eyes + helmet brow)
+                    crown_z = float(mx_bl.z)
+                    head_span = max(crown_z - hz0, 0.25)
+                    face_z = hz0 + 0.26 * head_span
+                    head_z_bl = max(mn_bl.z + sz_bl.z * 0.55, min(crown_z - 0.14, face_z))
+                    head_dist = max(head_span * 1.48, sz_bl.z * 0.48, 0.45)
             head_center = Vector((center.x, center.y, head_z_bl))
-            head_dist = max(sz_bl.z * 0.34, 0.35)
             target_empty.location = head_center
 
             shading.light = "STUDIO"

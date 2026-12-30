@@ -43,16 +43,16 @@ def _clamp01(v: float) -> float:
 def extract_contact_sheet_views(contact_sheet: Image.Image) -> dict[str, Image.Image]:
     """Extract Front (+Z) and 3/4 Hero tiles from render_turntable.py's 3x3 (or 3x4) sheet."""
     w, h = contact_sheet.size
-    # Detect header bar (~28px) and 3-column layout
+    # Detect header bar (~34px) and 3-column layout (3x3 or 3x4 with head close-up row)
     rows = 4 if (h / max(w, 1)) > 1.15 else 3
     cols = 3
-    hdr = int(round(h * 0.03))
+    hdr = max(34, int(round(h * (0.030 if rows == 4 else 0.038))))
     cell_w = w // cols
     cell_h = (h - hdr) // rows
-    # Trim 14% bottom label strip and 2% border inside each tile
-    pad_x = max(2, int(cell_w * 0.02))
-    pad_top = max(2, int(cell_h * 0.02))
-    pad_bot = max(6, int(cell_h * 0.14))
+    # Trim the 8px charcoal tile frame on all sides + bottom label strip cleanly
+    pad_x = max(12, int(cell_w * 0.05))
+    pad_top = max(12, int(cell_h * 0.05))
+    pad_bot = max(28, int(cell_h * 0.14))
 
     def _crop(r: int, c: int) -> Image.Image:
         x0 = c * cell_w + pad_x

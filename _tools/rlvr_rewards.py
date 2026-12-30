@@ -120,6 +120,110 @@ def _is_arm_bone(name: str) -> bool:
 # 1. SkinTokens (arXiv:2602.04805) 4-Term Geometric Rigging & Skinning Oracle
 # ---------------------------------------------------------------------------
 
+def _count_posed_clipping_pairs(
+    verts: np.ndarray,
+    tris: np.ndarray,
+    part_ids: np.ndarray | None = None,
+    *,
+    max_eval_tris: int = 3500,
+    max_pair_tests: int = 16000,
+) -> tuple[int, int, int]:
+    """Count (total_clipping_pairs, cross_part_pairs, evaluated_tris) on a deformed mesh."""
+    if tris.ndim != 2 or tris.shape[0] < 2 or verts.shape[0] < 3:
+        return 0, 0, 0
+    v = np.asarray(verts, dtype=np.float64)
+    t = np.asarray(tris, dtype=np.int32)
+    mn = v.min(axis=0)
+    mx = v.max(axis=0)
+    ext = np.maximum(mx - mn, 1e-4)
+    diag = float(np.linalg.norm(ext))
+    p_ids = (
+        np.asarray(part_ids, dtype=np.int32)
+        if part_ids is not None and len(part_ids) == t.shape[0]
+        else np.zeros(t.shape[0], dtype=np.int32)
+    )
+    # Spatial weld so shared seam vertices don't false-positive as clipping
+    weld_eps = max(diag * 1e-4, 1e-5)
+    q = np.round((v - mn) / weld_eps).astype(np.int64)
+    _, inv = np.unique(q, axis=0, return_inverse=True)
+    t_w = inv[t]
+
+    v0 = v[t[:, 0]]
+    v1 = v[t[:, 1]]
+    v2 = v[t[:, 2]]
+    areas = 0.5 * np.linalg.norm(np.cross(v1 - v0, v2 - v0), axis=1)
+
+    if t.shape[0] > max_eval_tris:
+        step = max(1, t.shape[0] // max_eval_tris)
+        eval_idx = np.arange(0, t.shape[0], step, dtype=np.int32)[:max_eval_tris]
+    else:
+        eval_idx = np.arange(t.shape[0], dtype=np.int32)
+
+    t_min_all = np.minimum(np.minimum(v0[eval_idx], v1[eval_idx]), v2[eval_idx])
+    t_max_all = np.maximum(np.maximum(v0[eval_idx], v1[eval_idx]), v2[eval_idx])
+    cell = max(diag / 26.0, 1e-3)
+    b_min = np.floor((t_min_all - mn) / cell).astype(np.int32)
+    b_max = np.floor((t_max_all - mn) / cell).astype(np.int32)
+    buckets: dict[tuple[int, int, int], list[int]] = {}
+    for local_i in range(eval_idx.size):
+        x0, y0, z0 = int(b_min[local_i, 0]), int(b_min[local_i, 1]), int(b_min[local_i, 2])
+        x1, y1, z1 = min(x0 + 3, int(b_max[local_i, 0])), min(y0 + 3, int(b_max[local_i, 1])), min(z0 + 3, int(b_max[local_i, 2]))
+        for bx in range(x0, x1 + 1):
+            for by in range(y0, y1 + 1):
+                for bz in range(z0, z1 + 1):
+                    buckets.setdefault((bx, by, bz), []).append(local_i)
+
+    tested: set[tuple[int, int]] = set()
+    clipping_pairs = 0
+    cross_part_pairs = 0
+    pair_tests = 0
+    for cell_tris in buckets.values():
+        if len(cell_tris) < 2 or len(cell_tris) > 64:
+            continue
+        for ia in range(len(cell_tris)):
+            la = cell_tris[ia]
+            ga = int(eval_idx[la])
+            if areas[ga] <= 1e-8:
+                continue
+            wa0, wa1, wa2 = int(t_w[ga, 0]), int(t_w[ga, 1]), int(t_w[ga, 2])
+            for ib in range(ia + 1, len(cell_tris)):
+                lb = cell_tris[ib]
+                key = (la, lb) if la < lb else (lb, la)
+                if key in tested:
+                    continue
+                tested.add(key)
+                gb = int(eval_idx[lb])
+                if areas[gb] <= 1e-8:
+                    continue
+                wb0, wb1, wb2 = int(t_w[gb, 0]), int(t_w[gb, 1]), int(t_w[gb, 2])
+                if (
+                    wa0 == wb0 or wa0 == wb1 or wa0 == wb2
+                    or wa1 == wb0 or wa1 == wb1 or wa1 == wb2
+                    or wa2 == wb0 or wa2 == wb1 or wa2 == wb2
+                ):
+                    continue
+                if (
+                    t_max_all[la, 0] < t_min_all[lb, 0] or t_max_all[lb, 0] < t_min_all[la, 0]
+                    or t_max_all[la, 1] < t_min_all[lb, 1] or t_max_all[lb, 1] < t_min_all[la, 1]
+                    or t_max_all[la, 2] < t_min_all[lb, 2] or t_max_all[lb, 2] < t_min_all[la, 2]
+                ):
+                    continue
+                pair_tests += 1
+                if pair_tests > max_pair_tests:
+                    break
+                ta_v = np.stack([v0[ga], v1[ga], v2[ga]], axis=0)
+                tb_v = np.stack([v0[gb], v1[gb], v2[gb]], axis=0)
+                if _triangles_clip_each_other(ta_v, tb_v):
+                    clipping_pairs += 1
+                    if p_ids[ga] != p_ids[gb]:
+                        cross_part_pairs += 1
+            if pair_tests > max_pair_tests:
+                break
+        if pair_tests > max_pair_tests:
+            break
+    return clipping_pairs, cross_part_pairs, int(eval_idx.size)
+
+
 def evaluate_rig_rewards(
     verts_yup: np.ndarray,
     edges: np.ndarray,
@@ -131,6 +235,8 @@ def evaluate_rig_rewards(
     joint_weights: np.ndarray,
     *,
     skin_method: str | None = None,
+    tris: np.ndarray | None = None,
+    part_ids: np.ndarray | None = None,
     thresholds: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Compute SkinTokens 4-term geometric rigging rewards and binary checks.
@@ -151,6 +257,8 @@ def evaluate_rig_rewards(
     min_coverage = float(cfg.get("min_volumetric_coverage", 0.55))
     max_bleed_ratio = float(cfg.get("max_bilateral_bleed_ratio", 0.04))
     max_stress_stretch = float(cfg.get("max_stress_stretch_p99", 2.35))
+    min_head_span_ratio = float(cfg.get("min_head_bone_span_ratio", 0.35))
+    max_posed_clipping_ratio = float(cfg.get("max_posed_clipping_ratio", 0.008))
     disallow_analytic_fallback = bool(cfg.get("disallow_analytic_fallback", False))
 
     verts = np.asarray(verts_yup, dtype=np.float64)
@@ -414,7 +522,7 @@ def evaluate_rig_rewards(
             if rot_map_arm:
                 stress_specs.append(("arm_raise", rot_map_arm))
 
-            # Pose 2: Squat / stride leg bend
+            # Pose 2: Stride leg bend
             rot_map_leg: dict[int, tuple[np.ndarray, float]] = {}
             for i, bname in enumerate(bone_names):
                 nl = bname.lower()
@@ -428,6 +536,30 @@ def evaluate_rig_rewards(
             if rot_map_leg:
                 stress_specs.append(("stride_bend", rot_map_leg))
 
+            # Pose 3: Deep squat (catches closed skirt / thigh poke-through)
+            rot_map_squat: dict[int, tuple[np.ndarray, float]] = {}
+            for i, bname in enumerate(bone_names):
+                nl = bname.lower()
+                if any(k in nl for k in ("thigh", "upleg")):
+                    rot_map_squat[i] = (np.array([1.0, 0.0, 0.0]), math.radians(-70.0))
+                elif any(k in nl for k in ("calf", "shin", "leg")) and not any(
+                    k in nl for k in ("thigh", "upleg")
+                ):
+                    rot_map_squat[i] = (np.array([1.0, 0.0, 0.0]), math.radians(75.0))
+            if rot_map_squat:
+                stress_specs.append(("deep_squat", rot_map_squat))
+
+            # Pose 4: Torso twist (catches inner-tunic / layered breastplate poke-through)
+            rot_map_twist: dict[int, tuple[np.ndarray, float]] = {}
+            for i, bname in enumerate(bone_names):
+                nl = bname.lower()
+                if nl in ("spine", "spine1", "spine_01"):
+                    rot_map_twist[i] = (np.array([0.0, 1.0, 0.0]), math.radians(22.0))
+                elif nl in ("chest", "spine2", "upper_chest", "spine_02"):
+                    rot_map_twist[i] = (np.array([0.0, 1.0, 0.0]), math.radians(23.0))
+            if rot_map_twist:
+                stress_specs.append(("torso_twist", rot_map_twist))
+
             # Fallback single-chain pose for generic non-humanoid rigs (hinges, tails, chests)
             if not stress_specs and n_bones >= 2:
                 non_roots = [i for i in range(n_bones) if parents[i] != -1]
@@ -435,6 +567,12 @@ def evaluate_rig_rewards(
                     stress_specs.append(
                         ("generic_bend", {non_roots[0]: (np.array([1.0, 0.0, 0.0]), math.radians(40.0))})
                     )
+
+            posed_clip_worst_ratio = 0.0
+            posed_clip_worst_pose = "none"
+            posed_clip_details: dict[str, dict[str, Any]] = {}
+            tris_arr = np.asarray(tris, dtype=np.int32) if tris is not None else None
+            has_tris = tris_arr is not None and tris_arr.ndim == 2 and tris_arr.shape[0] >= 2
 
             for pose_name, local_rots in stress_specs:
                 world_mats = [np.eye(4, dtype=np.float64) for _ in range(n_bones)]
@@ -453,30 +591,55 @@ def evaluate_rig_rewards(
                     else:
                         world_mats[bi] = parent_m
 
-                # Apply Linear Blend Skinning to vertices used in eval_edges
-                used_v = np.unique(eval_edges)
-                v_sub = verts[used_v]
-                j_sub = np.clip(j_idx[used_v], 0, n_bones - 1)
-                w_sub = j_wgt[used_v]
                 w_mats = np.stack(world_mats, axis=0)  # (B, 4, 4)
 
-                # Vectorized LBS
-                v_h = np.concatenate([v_sub, np.ones((v_sub.shape[0], 1), dtype=np.float64)], axis=1)
-                deformed = np.zeros_like(v_sub)
-                for k in range(j_sub.shape[1]):
-                    wk = w_sub[:, k : k + 1]
-                    if np.max(wk) <= 1e-6:
-                        continue
-                    mk = w_mats[j_sub[:, k]]  # (U, 4, 4)
-                    transformed = np.einsum("nij,nj->ni", mk, v_h)[:, :3]
-                    deformed += wk * transformed
+                # Apply Linear Blend Skinning to all vertices when posed clipping is evaluated,
+                # otherwise only to eval_edges vertices
+                if has_tris:
+                    j_all = np.clip(j_idx, 0, n_bones - 1)
+                    v_h_all = np.concatenate([verts, np.ones((verts.shape[0], 1), dtype=np.float64)], axis=1)
+                    deformed_all = np.zeros_like(verts)
+                    for k in range(j_all.shape[1]):
+                        wk = j_wgt[:, k : k + 1]
+                        if np.max(wk) <= 1e-6:
+                            continue
+                        mk = w_mats[j_all[:, k]]
+                        deformed_all += wk * np.einsum("nij,nj->ni", mk, v_h_all)[:, :3]
+                    def_len = np.linalg.norm(
+                        deformed_all[eval_edges[:, 0]] - deformed_all[eval_edges[:, 1]], axis=1
+                    )
+                    c_pairs, c_cross, c_eval = _count_posed_clipping_pairs(
+                        deformed_all, tris_arr, part_ids=part_ids
+                    )
+                    c_ratio = c_cross / float(max(1, c_eval))
+                    posed_clip_details[pose_name] = {
+                        "cross_part_pairs": c_cross,
+                        "total_pairs": c_pairs,
+                        "ratio": round(c_ratio, 6),
+                    }
+                    if c_ratio > posed_clip_worst_ratio:
+                        posed_clip_worst_ratio = c_ratio
+                        posed_clip_worst_pose = pose_name
+                else:
+                    used_v = np.unique(eval_edges)
+                    v_sub = verts[used_v]
+                    j_sub = np.clip(j_idx[used_v], 0, n_bones - 1)
+                    w_sub = j_wgt[used_v]
+                    v_h = np.concatenate([v_sub, np.ones((v_sub.shape[0], 1), dtype=np.float64)], axis=1)
+                    deformed = np.zeros_like(v_sub)
+                    for k in range(j_sub.shape[1]):
+                        wk = w_sub[:, k : k + 1]
+                        if np.max(wk) <= 1e-6:
+                            continue
+                        mk = w_mats[j_sub[:, k]]  # (U, 4, 4)
+                        transformed = np.einsum("nij,nj->ni", mk, v_h)[:, :3]
+                        deformed += wk * transformed
 
-                # Remap edge endpoints to compact index
-                inv_map = np.empty(verts.shape[0], dtype=np.int32)
-                inv_map[used_v] = np.arange(used_v.shape[0], dtype=np.int32)
-                e0 = inv_map[eval_edges[:, 0]]
-                e1 = inv_map[eval_edges[:, 1]]
-                def_len = np.linalg.norm(deformed[e0] - deformed[e1], axis=1)
+                    inv_map = np.empty(verts.shape[0], dtype=np.int32)
+                    inv_map[used_v] = np.arange(used_v.shape[0], dtype=np.int32)
+                    e0 = inv_map[eval_edges[:, 0]]
+                    e1 = inv_map[eval_edges[:, 1]]
+                    def_len = np.linalg.norm(deformed[e0] - deformed[e1], axis=1)
                 ratios = np.maximum(def_len / rest_len, rest_len / np.maximum(def_len, 1e-5))
                 p99 = float(np.percentile(ratios, 99.0))
                 pose_details[pose_name] = round(p99, 4)
@@ -494,16 +657,69 @@ def evaluate_rig_rewards(
         paper="SkinTokens (arXiv:2602.04805)",
     )
 
-    rigging_reward = _clamp01(0.25 * r_vk + 0.20 * r_vj + 0.30 * r_sc + 0.25 * r_mo)
+    rig_checks = [chk_vk, chk_vj, chk_sc, chk_mo]
+    rig_rewards_out: dict[str, Any] = {
+        "R_vk_containment": round(r_vk, 4),
+        "R_vj_coverage": round(r_vj, 4),
+        "R_sc_sparsity_bleed": round(r_sc, 4),
+        "R_mo_stress_deformation": round(r_mo, 4),
+    }
+
+    # --- RIG_HEAD_BONE_SPAN: Head bone must meaningfully span the cranium/helmet ---
+    head_indices = [i for i, n in enumerate(bone_names) if str(n).lower() == "head"]
+    if head_indices:
+        hi = head_indices[0]
+        h_len = float(np.linalg.norm(tails[hi] - heads[hi]))
+        head_y0 = float(heads[hi, 1])
+        crown_span = max(float(mx[1]) - head_y0, 0.05)
+        span_ratio = h_len / crown_span
+        head_ok = span_ratio >= min_head_span_ratio
+        r_head = _clamp01(span_ratio / max(min_head_span_ratio, 1e-4))
+        rig_checks.append(
+            _make_check(
+                "RIG_HEAD_BONE_SPAN",
+                head_ok,
+                r_head,
+                f"Head bone span={h_len:.3f}m / crown={crown_span:.3f}m ({span_ratio:.2f} >= {min_head_span_ratio:.2f})",
+                actual={
+                    "head_bone_length_m": round(h_len, 4),
+                    "crown_height_m": round(crown_span, 4),
+                    "span_ratio": round(span_ratio, 4),
+                },
+                limit=min_head_span_ratio,
+                paper="SkinTokens (arXiv:2602.04805) / Chibi Rig QA",
+            )
+        )
+        rig_rewards_out["R_head_bone_span"] = round(r_head, 4)
+
+    # --- RIG_STRESS_CLIPPING: Posed cross-part poke-through / skirt & armor clipping ---
+    if tris is not None and np.asarray(tris).ndim == 2 and np.asarray(tris).shape[0] >= 2 and edge_arr.ndim == 2 and edge_arr.shape[0] > 0:
+        clip_ok = posed_clip_worst_ratio <= max_posed_clipping_ratio
+        r_pclip = _clamp01(1.0 - posed_clip_worst_ratio / max(max_posed_clipping_ratio * 2.5, 0.005))
+        rig_checks.append(
+            _make_check(
+                "RIG_STRESS_CLIPPING",
+                clip_ok,
+                r_pclip,
+                f"Posed stress cross-part clipping={posed_clip_worst_ratio:.5f} <= {max_posed_clipping_ratio:.4f} (worst={posed_clip_worst_pose})",
+                actual={
+                    "worst_ratio": round(posed_clip_worst_ratio, 6),
+                    "worst_pose": posed_clip_worst_pose,
+                    "poses": posed_clip_details,
+                },
+                limit=max_posed_clipping_ratio,
+                paper="Static 3D Rigging / Stress-Pose Poke-Through Oracle",
+            )
+        )
+        rig_rewards_out["R_posed_clipping"] = round(r_pclip, 4)
+        rigging_reward = _clamp01(0.20 * r_vk + 0.15 * r_vj + 0.25 * r_sc + 0.20 * r_mo + 0.20 * r_pclip)
+    else:
+        rigging_reward = _clamp01(0.25 * r_vk + 0.20 * r_vj + 0.30 * r_sc + 0.25 * r_mo)
+
+    rig_rewards_out["rigging_reward"] = round(rigging_reward, 4)
     return {
-        "checks": [chk_vk, chk_vj, chk_sc, chk_mo],
-        "rewards": {
-            "R_vk_containment": round(r_vk, 4),
-            "R_vj_coverage": round(r_vj, 4),
-            "R_sc_sparsity_bleed": round(r_sc, 4),
-            "R_mo_stress_deformation": round(r_mo, 4),
-            "rigging_reward": round(rigging_reward, 4),
-        },
+        "checks": rig_checks,
+        "rewards": rig_rewards_out,
     }
 
 
@@ -881,15 +1097,17 @@ def evaluate_geometric_precision_rewards(
         if (part_ids is not None and len(part_ids) == n_tris)
         else np.zeros(n_tris, dtype=np.int32)
     )
-    face_y_cut = float(mn[1] + 0.78 * h_y)
+    # Chibi characters (wide aspect ratio) have faces/ears starting around 60% height; tall humanoids at 76%
+    face_y_frac = 0.60 if (is_char and (w_x / max(h_y, 1e-4)) > 0.65) else 0.76
+    face_y_cut = float(mn[1] + face_y_frac * h_y)
     in_face_band = tri_centers[:, 1] >= face_y_cut
 
-    max_eval_tris = 4000
+    max_eval_tris = 5000
     if n_tris > max_eval_tris:
         if is_char and np.any(in_face_band):
             face_idx = np.where(in_face_band)[0]
             other_idx = np.where(~in_face_band)[0]
-            keep_face = face_idx[:: max(1, face_idx.size // 2000)]
+            keep_face = face_idx[:: max(1, face_idx.size // 3000)]
             rem = max(500, max_eval_tris - keep_face.size)
             keep_other = other_idx[:: max(1, other_idx.size // rem)] if other_idx.size > 0 else np.array([], dtype=np.int32)
             eval_idx = np.concatenate([keep_face, keep_other])

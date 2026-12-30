@@ -501,3 +501,74 @@ def test_visual_likeness_passes_matching_render_and_fails_mismatched_render(tmp_
     assert res_good["score"] > 0.80
     assert res_bad["passed"] is False
     assert res_bad["score"] < 0.55
+
+
+def test_rig_head_bone_span_and_posed_stress_clipping_oracles() -> None:
+    # Build simple character with rigid front skirt apron + thighs that swing into it on squat
+    parts = [
+        _make_closed_box(-0.22, 0.22, 0.42, 0.78, -0.15, 0.15),  # 0: torso/hips
+        _make_closed_box(-0.18, 0.18, 0.79, 1.30, -0.15, 0.15),  # 1: tall chibi head+helm
+        _make_closed_box(0.06, 0.19, 0.0, 0.32, -0.06, 0.06),    # 2: thigh_l (clean hip clearance)
+        _make_closed_box(-0.19, -0.06, 0.0, 0.32, -0.06, 0.06),  # 3: thigh_r (clean hip clearance)
+        _make_closed_box(-0.22, 0.22, 0.10, 0.36, 0.11, 0.15),   # 4: rigid front skirt wall blocking squat!
+    ]
+    verts, tris, part_ids = _merge_meshes(parts)
+    edges = np.vstack([tris[:, [0, 1]], tris[:, [1, 2]], tris[:, [2, 0]]])
+    # Assign vertices to bones: 0=hips, 1=head, 2=thigh_l, 3=thigh_r
+    bone_names = ["hips", "head", "thigh_l", "thigh_r"]
+    bone_parents = [-1, 0, 0, 0]
+    j_idx = np.zeros((verts.shape[0], 4), dtype=np.int32)
+    j_wgt = np.zeros((verts.shape[0], 4), dtype=np.float64)
+    # 8 verts per box
+    for box_i, b_id in ((0, 0), (1, 1), (2, 2), (3, 3), (4, 0)):
+        s, e = box_i * 8, (box_i + 1) * 8
+        j_idx[s:e, 0] = b_id
+        j_wgt[s:e, 0] = 1.0
+
+    # Stubby 5cm head bone + rigid skirt blocking thigh squat -> BOTH new rules MUST FAIL!
+    heads_bad = np.array(
+        [[0.0, 0.40, 0.0], [0.0, 0.78, 0.0], [0.12, 0.35, 0.0], [-0.12, 0.35, 0.0]],
+        dtype=np.float64,
+    )
+    tails_bad = np.array(
+        [[0.0, 0.70, 0.0], [0.0, 0.83, 0.0], [0.12, 0.05, 0.0], [-0.12, 0.05, 0.0]],
+        dtype=np.float64,
+    )
+    res_bad = rlvr_rewards.evaluate_rig_rewards(
+        verts,
+        edges,
+        bone_names,
+        heads_bad,
+        tails_bad,
+        bone_parents,
+        j_idx,
+        j_wgt,
+        tris=tris,
+        part_ids=part_ids,
+        thresholds={"min_head_bone_span_ratio": 0.35, "max_posed_clipping_ratio": 0.008},
+    )
+    chks_bad = {c["rule_id"]: c for c in res_bad["checks"]}
+    assert chks_bad["RIG_HEAD_BONE_SPAN"]["passed"] is False
+    assert chks_bad["RIG_STRESS_CLIPPING"]["passed"] is False
+
+    # Fix: full 26cm head bone + remove blocking rigid skirt wall -> BOTH new rules PASS!
+    verts_ok, tris_ok, pids_ok = _merge_meshes(parts[:4])
+    edges_ok = np.vstack([tris_ok[:, [0, 1]], tris_ok[:, [1, 2]], tris_ok[:, [2, 0]]])
+    tails_ok = tails_bad.copy()
+    tails_ok[1] = [0.0, 1.06, 0.0]  # 28cm / 52cm = 0.54 >= 0.35
+    res_ok = rlvr_rewards.evaluate_rig_rewards(
+        verts_ok,
+        edges_ok,
+        bone_names,
+        heads_bad,
+        tails_ok,
+        bone_parents,
+        j_idx[: verts_ok.shape[0]],
+        j_wgt[: verts_ok.shape[0]],
+        tris=tris_ok,
+        part_ids=pids_ok,
+        thresholds={"min_head_bone_span_ratio": 0.35, "max_posed_clipping_ratio": 0.008},
+    )
+    chks_ok = {c["rule_id"]: c for c in res_ok["checks"]}
+    assert chks_ok["RIG_HEAD_BONE_SPAN"]["passed"] is True
+    assert chks_ok["RIG_STRESS_CLIPPING"]["passed"] is True
