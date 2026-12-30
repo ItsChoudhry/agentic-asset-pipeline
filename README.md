@@ -15,7 +15,9 @@ Use this pipeline when you want **cohesive, game-ready stylized assets** (for Ra
 
 ## Showcase (`mid-poly` Stylized Pack — Built Locally in Blender 5.3)
 
-All three assets below were generated locally from `01_brief/concept.png` sheets and iterated automatically through the send-back loop until 100% of deterministic RLVR checks and fresh Vision Judge criteria passed:
+All three assets below were generated locally from `01_brief/concept.png` sheets and iterated automatically through the send-back loop until 100% of deterministic RLVR checks and fresh Vision Judge criteria passed.
+
+> *Art-style inspiration note:* The `mid-poly` profile was tuned using public YouTube gameplay footage of *Fat Goblins* purely as visual reference for its crisp, readable, not-too-high-poly medieval diorama aesthetic. All geometry and textures in this repository were created from scratch in Blender — no game assets were taken or reused, and this project is unaffiliated.
 
 | Asset | Category | Tris / Budget | Likeness | Deterministic Evals | Vision Judge | Iterations |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: |
@@ -100,7 +102,7 @@ This pipeline is organized with **Interpretable Context Methodology (ICM)**: eve
 
 | Profile | Tier | Default Lane | Char / Env / Obj Budgets | Best For |
 | :--- | :--- | :--- | :--- | :--- |
-| [**`mid-poly.toml`**](_shared/profiles/mid-poly.toml) *(North Star)* | `mid-poly-stylized` | `local-bpy` | `8.5k` / `8k` / `4k` tris, `1024px` POT | Chunky stylized medieval/diorama PBR games, `0.5m` grid snap |
+| [**`mid-poly.toml`**](_shared/profiles/mid-poly.toml) *(default)* | `mid-poly-stylized` | `local-bpy` | `8.5k` / `8k` / `4k` tris, `1024px` POT | Chunky stylized medieval/diorama PBR games, `0.5m` grid snap |
 | [`high-poly.toml`](_shared/profiles/high-poly.toml) *(experimental)* | `high-poly-hero` | `colab-gen3d` (char/obj), `local-bpy` (env) | `35k` / `20k` / `12k` tris, `2048px` POT | Experimental Colab `Hunyuan3D-2.1` neural sculpt lane (capacity & seam sensitive) |
 | [`modular-prop.toml`](_shared/profiles/modular-prop.toml) | `modular-prop` | `local-bpy` | `8k` / `6k` / `3k` tris, `1024px` POT | `0.25m` snapped kits, `2%` scale tolerance, `snap_*` ports |
 | [`default-lowpoly.toml`](_shared/profiles/default-lowpoly.toml) | `stylized-lowpoly` | `local-bpy` | `5k` / `3k` / `1.5k` tris, `512–1024px` POT | Lightweight stylized Raylib assets |
